@@ -126,8 +126,8 @@ class CheckerTests(unittest.TestCase):
     def test_wrong_workflow_path(self):
         for path in (
             ".github/workflows/other.yml",
-            f".github/workflows/release.yml@refs/tags/v9.9.9",
-            f".github/workflows/release.yml@refs/heads/main",
+            ".github/workflows/release.yml@refs/tags/v9.9.9",
+            ".github/workflows/release.yml@refs/heads/main",
         ):
             code, _ = run_cli(make_run(path=path), make_jobs(), make_artifacts())
             self.assertEqual(code, 1, path)
