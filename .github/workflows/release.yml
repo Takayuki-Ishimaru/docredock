@@ -8,6 +8,10 @@ on:
       tag:
         description: Existing v-prefixed tag to publish
         required: true
+      reuse_packages_from:
+        description: Run ID of a failed Release with successful platform builds and build provenance
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -68,7 +72,7 @@ jobs:
           test -f "release-docs/RELEASE_NOTES_${RELEASE_TAG}.md"
           test -f "release-docs/RELEASE_NOTES_${RELEASE_TAG}.en.md"
           python3 tools/check-release-documents.py --root . --tag "$RELEASE_TAG"
-          python3 -m unittest discover -s tools -p test_release_documents.py
+          python3 -m unittest discover -s tools -p 'test_release_*.py'
           python3 -m unittest discover -s tools -p test_distribution_privacy.py
       - name: Verify Rust release versions
         shell: bash
@@ -100,6 +104,7 @@ jobs:
 
   package:
     name: Verify and package the Rust distribution
+    if: github.event_name != 'workflow_dispatch' || inputs.reuse_packages_from == ''
     needs: [history-secrets, quality]
     uses: ./.github/workflows/rust-distribution.yml
     with:
@@ -110,11 +115,17 @@ jobs:
 
   release:
     name: Publish immutable Public Beta
-    needs: [history-secrets, package]
+    needs: [history-secrets, quality, package]
+    if: >-
+      ${{ !cancelled() && needs.history-secrets.result == 'success' &&
+          needs.quality.result == 'success' &&
+          (needs.package.result == 'success' ||
+           (needs.package.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.reuse_packages_from != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
+      actions: read
       id-token: write
       attestations: write
       artifact-metadata: write
@@ -125,18 +136,79 @@ jobs:
           ref: ${{ needs.history-secrets.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Check out the pinned release workflow tools
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-workflow
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tools/generate-release-metadata.py
+            tools/check-release-reuse.py
+      - name: Verify the earlier distribution run
+        if: inputs.reuse_packages_from != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_PACKAGE_RUN: ${{ inputs.reuse_packages_from }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REUSE_PACKAGE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]; then
+            echo "::error::The previous release run ID is invalid."
+            exit 1
+          fi
+          evidence=$(mktemp -d "$RUNNER_TEMP/docredock-reuse.XXXXXXXX")
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_PACKAGE_RUN"
+          gh api "$api" > "$evidence/run.json"
+          gh api "$api/jobs?filter=latest&per_page=100" > "$evidence/jobs.json"
+          gh api "$api/artifacts?per_page=100" > "$evidence/artifacts.json"
+          python3 release-workflow/tools/check-release-reuse.py \
+            --run "$evidence/run.json" --jobs "$evidence/jobs.json" --artifacts "$evidence/artifacts.json" \
+            --run-id "$REUSE_PACKAGE_RUN" --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --commit "$(git rev-parse HEAD)"
       - name: Download packages
+        if: inputs.reuse_packages_from == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rust-package-*
           path: release-files
           merge-multiple: true
+      - name: Download previously verified packages
+        if: inputs.reuse_packages_from != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_packages_from }}
+          pattern: rust-package-*
+          path: release-files
+          merge-multiple: true
+      - name: Verify reused package attestations
+        if: inputs.reuse_packages_from != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_commit=$(git rev-parse HEAD)
+          shopt -s nullglob
+          archives=(release-files/DocRedock-*)
+          test "${#archives[@]}" -eq 6
+          for archive in "${archives[@]}"; do
+            if ! gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --source-digest "$source_commit" --source-ref "refs/tags/$RELEASE_TAG" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --deny-self-hosted-runners >"$RUNNER_TEMP/reused-attestation.log" 2>&1; then
+              echo "::error::A reused archive could not be verified against the approved tag."
+              exit 1
+            fi
+          done
       - name: Generate release SBOM, provenance, and checksums
         shell: bash
         run: |
           set -euo pipefail
-          python3 tools/generate-release-metadata.py --root release-files --rid multi-platform --commit "$(git rev-parse HEAD)" --cargo-lock src/DocRedock.App/Cargo.lock --cargo-lock src/DocRedock.Desktop/Cargo.lock --provenance-name RELEASE-PROVENANCE.json --checksums-name SHA256SUMS --sbom-name sbom.cdx.json
+          python3 release-workflow/tools/generate-release-metadata.py --root release-files --rid multi-platform --commit "$(git rev-parse HEAD)" --cargo-lock src/DocRedock.App/Cargo.lock --cargo-lock src/DocRedock.Desktop/Cargo.lock --provenance-name RELEASE-PROVENANCE.json --checksums-name SHA256SUMS --sbom-name sbom.cdx.json
       - name: Attest build provenance
+        if: inputs.reuse_packages_from == ''
         uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
         with:
           subject-path: 'release-files/DocRedock-*'

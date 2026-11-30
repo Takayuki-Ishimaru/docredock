@@ -11,6 +11,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 
 
 def sha256(path: Path) -> str:
@@ -101,6 +102,8 @@ def main() -> int:
             sbom = json.load(stream)
     else:
         sbom = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1}
+    if "serialNumber" not in sbom:
+        sbom["serialNumber"] = uuid4().urn
     metadata = sbom.setdefault("metadata", {})
     properties = metadata.setdefault("properties", [])
     properties.extend(

@@ -44,7 +44,7 @@ jobs:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           python3 tools/check-release-documents.py --root . --tag "v$PACKAGE_VERSION"
-          python3 -m unittest discover -s tools -p test_release_documents.py
+          python3 -m unittest discover -s tools -p 'test_release_*.py'
           python3 -m unittest discover -s tools -p test_distribution_privacy.py
       - name: Install the native Rust toolchain
         shell: bash
