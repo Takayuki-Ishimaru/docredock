@@ -23,7 +23,7 @@
 | README.md | 製品概要、最短の導入方法、主要な制約 |
 | LICENSE | 本体ライセンス（MIT） |
 | THIRD-PARTY-NOTICES.txt | 実行時・開発時依存と同梱資産の通知 |
-| DocRedock.sln、Directory.Build.props、global.json | 再現可能なビルド入口と SDK 条件 |
+| Cargo.toml と Cargo.lock | 再現可能なビルド入口と SDK 条件 |
 | src/DocRedock.* | 製品本体 |
 | schemas/ | DRMD とレポートの公開契約 |
 | docs/DRMD_MARKDOWN_SPEC.md | 往復編集形式の仕様 |
@@ -33,10 +33,10 @@
 | release-docs/ | 利用案内、公開範囲、チェックリスト |
 | licenses/ | 許可ライセンス一覧と同梱フォントのライセンス |
 | provenance/ | 技術由来と第三者コードの追跡 |
-| 各 packages.lock.json | 依存関係の固定と監査再現性 |
-| tests/DocRedock.Tests のテストコード | 挙動、安全境界、回帰を第三者が検証できる |
+| 各 Cargo.lock | 依存関係の固定と監査再現性 |
+| Rust クレートのテストと tests/DocRedock.Tests/Fixtures | 挙動、安全境界、回帰を第三者が検証できる |
 | tools/LicenseAudit | SBOM とライセンス検査の再現性 |
-| tools/publish-cli.*、tools/publish-gui.* | 公式配布物の作り方を監査可能にする |
+| tools/publish-rust.sh | 公式配布物の作り方を監査可能にする |
 | .github/workflows/ci.yml | 公開ブランチで実行する品質ゲート |
 
 ### 条件付きで含める

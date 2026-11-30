@@ -14,12 +14,15 @@ import sys
 import tempfile
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from visual_semantics_assertions import parse_markdown
 from visual_semantics_qa import (
+    pdf_fixture_bytes,
     CliRunResult,
     build_evidence,
+    docx_touching_detached_control,
     generate_perturbation_corpus,
     run_materialized_corpus,
 )
@@ -32,6 +35,21 @@ HIDDEN_SENTINELS = {
     "xlsx": "DOCREDOCK_RELEASE_HIDDEN_XLSX",
     "pptx": "DOCREDOCK_RELEASE_HIDDEN_PPTX",
 }
+
+RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships"
+OFFICE_RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def office_package_parts(main_part: str, content_types: dict[str, str]) -> dict[str, str]:
+    overrides = "".join(f'<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.{media}"/>'
+                        for part, media in content_types.items())
+    return {
+        "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>' + overrides + '</Types>',
+        "_rels/.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" '
+        f'Type="{OFFICE_RELATIONSHIPS}/officeDocument" Target="{main_part}"/></Relationships>',
+    }
 
 
 def write_zip(path: Path, parts: dict[str, str]) -> None:
@@ -54,7 +72,7 @@ def create_docx(path: Path) -> None:
     write_zip(
         path,
         {
-            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            **office_package_parts("word/document.xml", {"word/document.xml": "wordprocessingml.document.main+xml"}),
             "word/document.xml": f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Before</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>{HIDDEN_SENTINELS["docx"]}</w:t></w:r></w:p>{merged_table}</w:body></w:document>',
         },
     )
@@ -64,9 +82,14 @@ def create_xlsx(path: Path) -> None:
     write_zip(
         path,
         {
-            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            **office_package_parts("xl/workbook.xml", {"xl/workbook.xml": "spreadsheetml.sheet.main+xml",
+                "xl/worksheets/sheet1.xml": "spreadsheetml.worksheet+xml", "xl/styles.xml": "spreadsheetml.styles+xml",
+                "xl/sharedStrings.xml": "spreadsheetml.sharedStrings+xml"}),
             "xl/workbook.xml": '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
-            "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{RELATIONSHIPS}">'
+            f'<Relationship Id="rId1" Type="{OFFICE_RELATIONSHIPS}/worksheet" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="rId2" Type="{OFFICE_RELATIONSHIPS}/sharedStrings" Target="sharedStrings.xml"/>'
+            f'<Relationship Id="rId3" Type="{OFFICE_RELATIONSHIPS}/styles" Target="styles.xml"/></Relationships>',
             "xl/sharedStrings.xml": '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Before</t></si></sst>',
             "xl/styles.xml": '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts><cellXfs count="1"><xf/></cellXfs></styleSheet>',
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>{HIDDEN_SENTINELS["xlsx"]}</t></is></c></row></sheetData></worksheet>',
@@ -78,9 +101,11 @@ def create_pptx(path: Path) -> None:
     write_zip(
         path,
         {
-            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+            **office_package_parts("ppt/presentation.xml", {"ppt/presentation.xml": "presentationml.presentation.main+xml",
+                "ppt/slides/slide1.xml": "presentationml.slide+xml"}),
             "ppt/presentation.xml": '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
-            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/></Relationships>',
+            "ppt/_rels/presentation.xml.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" '
+            f'Type="{OFFICE_RELATIONSHIPS}/slide" Target="slides/slide1.xml"/></Relationships>',
             "ppt/slides/slide1.xml": f'<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Before</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Hidden" hidden="1"/></p:nvSpPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>{HIDDEN_SENTINELS["pptx"]}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
         },
     )
@@ -128,6 +153,15 @@ def exercise_visual_semantics(root: Path, cli: Path) -> dict:
     )
     if len(records) != len(corpus):
         raise RuntimeError("materialized perturbation corpus did not execute every case")
+    _, (control,) = run_materialized_corpus(
+        root / "visual-semantics-controls", (docx_touching_detached_control(),),
+        cli_runner, parse_markdown,
+    )
+    if control["status"] != "passed":
+        raise RuntimeError(
+            f'{control["case_id"]}: expected {control["expected_relations"]}, '
+            f'observed {control["observed_relations"]}, deterministic={control["deterministic"]}'
+        )
     determinism_failures = [record["case_id"] for record in records
                             if record.get("deterministic") is False]
     tier_metrics = {
@@ -174,11 +208,26 @@ def invoke(
     return result
 
 
-def validate_restored(path: Path, member: str) -> None:
+def validate_restored(path: Path, member: str, hidden_sentinel: str) -> None:
     with zipfile.ZipFile(path) as archive:
         text = archive.read(member).decode("utf-8")
-    if "After" not in text:
+        if member.startswith("xl/"):
+            ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            cell = ET.fromstring(text).find(".//s:c[@r='A1']", ns)
+            restored = None
+            if cell is not None and cell.get("t") == "s":
+                index = int(cell.findtext("s:v", namespaces=ns))
+                strings = ET.fromstring(archive.read("xl/sharedStrings.xml")).findall("s:si", ns)
+                restored = "".join(strings[index].itertext())
+            elif cell is not None:
+                restored = "".join(cell.itertext())
+            updated = restored == "After"
+        else:
+            updated = "After" in text
+    if not updated:
         raise RuntimeError(f"F1 restore did not update {member} in {path}")
+    if hidden_sentinel not in text:
+        raise RuntimeError(f"F1 restore lost hidden content in {member} in {path}")
 
 
 def exercise_format(root: Path, cli: Path, extension: str, member: str, creator) -> Path:
@@ -229,14 +278,73 @@ def exercise_format(root: Path, cli: Path, extension: str, member: str, creator)
     if digest(source) != digest(f0):
         raise RuntimeError(f"{extension} F0 restore is not byte-identical")
 
-    markdown = projection.read_text(encoding="utf-8")
-    if "Before" not in markdown:
+    markdown = projection.read_bytes()
+    if b"Before" not in markdown:
         raise RuntimeError(f"{extension} projection is missing the edit sentinel")
-    projection.write_text(markdown.replace("Before", "After", 1), encoding="utf-8")
+    # Apply only the supported sentinel edit, preserving all other projection bytes.
+    projection.write_bytes(markdown.replace(b"Before", b"After", 1))
     invoke(cli, ["diff", str(projection)], experimental=True)
     invoke(cli, ["restore", str(projection), "--output", str(f1)], experimental=True)
-    validate_restored(f1, member)
+    validate_restored(f1, member, sentinel)
+    if extension == "docx":
+        expected = f'<w:r><w:rPr><w:vanish/></w:rPr><w:t>{sentinel}</w:t></w:r>'.encode("utf-8")
+        with zipfile.ZipFile(f1) as restored:
+            if expected not in restored.read(member):
+                raise RuntimeError("F1 Word restore modified the original hidden run bytes")
     return projection
+
+
+def exercise_rust_review_exports(root: Path, cli: Path) -> dict[str, str]:
+    word = root / "tracked.docx"
+    write_zip(word, {
+        **office_package_parts("word/document.xml", {"word/document.xml": "wordprocessingml.document.main+xml"}),
+        "word/document.xml": '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body><w:p><w:del w:id="1"><w:r><w:delText>Deleted original</w:delText></w:r></w:del>
+          <w:ins w:id="2"><w:r><w:t>Added text</w:t></w:r></w:ins></w:p></w:body></w:document>''',
+    })
+    final = root / "tracked-final.md"
+    markup = root / "tracked-markup.md"
+    blocked = root / "tracked-blocked.md"
+    invoke(cli, ["export", str(word), "--revisions", "final", "-o", str(final)])
+    result = invoke(cli, ["export", str(word), "--revisions", "markup", "--fail-on-review", "--json", "-o", str(markup)], allowed=(11,))
+    final_text = final.read_text(encoding="utf-8")
+    marked_text = markup.read_text(encoding="utf-8")
+    sharing = json.loads(result.stdout)["results"][0]["sharing_review"]
+    if ("Added text" not in final_text or "Deleted original" in final_text
+            or "<del>Deleted original</del>" not in marked_text or "<ins>Added text</ins>" not in marked_text
+            or sharing.get("deleted_text_included") is not True):
+        raise RuntimeError("Rust Word final/markup did not preserve the revision and sharing contract")
+    invoke(cli, ["export", str(word), "--revisions", "reject", "-o", str(blocked)], allowed=(7,))
+    invoke(cli, ["export", str(word), "--revisions", "markup", "--content-policy", "sanitized", "-o", str(blocked)], allowed=(7,))
+    if blocked.exists():
+        raise RuntimeError("Rust Word sharing refusal wrote an output")
+    invoke(cli, ["export", str(word), "--revisions", "markup", "--content-policy", "sanitized",
+                 "--allow-revision-sharing", "-o", str(blocked)])
+    if "<del>Deleted original</del>" not in blocked.read_text(encoding="utf-8"):
+        raise RuntimeError("Rust Word did not honor explicit revision sharing")
+
+    book = root / "split.xlsx"
+    create_xlsx(book)
+    sentinel = HIDDEN_SENTINELS["xlsx"]
+    for policy in ("visible", "complete", "sanitized"):
+        directory = root / f"split-{policy}.review"
+        response = invoke(cli, ["export", str(book), "--split-sheets", "--content-policy", policy, "--json", "-o", str(directory)])
+        row = json.loads(response.stdout)["results"][0]
+        for asset in ("README.md", "layout.html", "manifest.json", "source-index.json", "conversion-report.json"):
+            if not (directory / asset).is_file():
+                raise RuntimeError(f"Rust split-sheet review ({policy}) omitted {asset}")
+        files = sorted((directory / "sheets").glob("*.md"))
+        if len(files) != 1 or row["output_format"] != "markdown-review":
+            raise RuntimeError("Rust split-sheet review did not produce one worksheet Markdown file")
+        markdown = files[0].read_text(encoding="utf-8").replace(r"\_", "_")
+        if ("Before" not in markdown) or ((sentinel in markdown) != (policy == "complete")):
+            raise RuntimeError(f"Rust split-sheet review did not honor the {policy} content policy")
+        if policy != "complete":
+            for artifact in directory.rglob("*"):
+                if artifact.is_file() and artifact.suffix in {".md", ".html", ".json"}:
+                    if sentinel in artifact.read_text(encoding="utf-8").replace(r"\_", "_"):
+                        raise RuntimeError(f"Rust split-sheet review ({policy}) exposed the hidden row in {artifact.name}")
+    return {"word_revision_sharing": "passed", "workbook_review_policy": "passed"}
 
 
 def exercise_pack_and_tamper(root: Path, cli: Path, projection: Path) -> None:
@@ -333,7 +441,8 @@ def create_xlsx_with_literal_markdown(path: Path) -> None:
         {
             "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
             "xl/workbook.xml": '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
-            "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" '
+            f'Type="{OFFICE_RELATIONSHIPS}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
             "xl/styles.xml": '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts><cellXfs count="1"><xf/></cellXfs></styleSheet>',
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>',
         },
@@ -350,7 +459,8 @@ def create_pptx_with_literal_markdown(path: Path) -> None:
         {
             "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
             "ppt/presentation.xml": '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
-            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/></Relationships>',
+            "ppt/_rels/presentation.xml.rels": f'<Relationships xmlns="{RELATIONSHIPS}"><Relationship Id="rId1" '
+            f'Type="{OFFICE_RELATIONSHIPS}/slide" Target="slides/slide1.xml"/></Relationships>',
             "ppt/slides/slide1.xml": (
                 '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
                 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
@@ -431,9 +541,9 @@ def exercise_literal_markdown_syntax(root: Path, cli: Path) -> None:
 
 def inspect_gui_binary(gui: Path) -> None:
     if gui.stat().st_size < 1024 * 1024:
-        raise RuntimeError("GUI executable is unexpectedly small")
+        raise RuntimeError(f"{gui.name} executable is unexpectedly small")
     if os.name != "nt" and not os.access(gui, os.X_OK):
-        raise RuntimeError("GUI executable does not have its executable bit set")
+        raise RuntimeError(f"{gui.name} executable does not have its executable bit set")
 
     with gui.open("rb") as stream:
         header = stream.read(65536)
@@ -503,38 +613,38 @@ def exercise_gui(gui: Path) -> None:
         command = [xvfb, "-a", str(gui)]
     environment = os.environ.copy()
     environment["DOCREDOCK_DISABLE_UPDATE_CHECK"] = "1"
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
+    startup_log = tempfile.TemporaryFile()
     try:
-        time.sleep(4)
-        if process.poll() is not None:
-            raise RuntimeError(f"GUI exited during startup with code {process.returncode}")
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=startup_log, env=environment)
+        verify_running_gui(process, gui)
+    except RuntimeError as error:
+        startup_log.seek(0)
+        message = startup_log.read(8192).decode("utf-8", errors="replace").strip()
+        if message:
+            raise RuntimeError(f"{error}\n{message}") from error
+        raise
+    finally:
+        startup_log.close()
 
-        # When xvfb-run is used, its wrapper can remain alive after a child
-        # failure. Confirm that the packaged GUI executable itself is running.
-        if sys.platform.startswith("linux"):
-            expected = str(gui.resolve())
-            pending = [process.pid]
-            descendants = set()
-            while pending:
-                parent = pending.pop()
-                children_file = Path(f"/proc/{parent}/task/{parent}/children")
-                try:
-                    children = [int(value) for value in children_file.read_text().split()]
-                except (FileNotFoundError, PermissionError, ValueError):
-                    children = []
-                for child in children:
-                    if child in descendants:
-                        continue
-                    descendants.add(child)
-                    pending.append(child)
-            running_paths = []
-            for pid in descendants | {process.pid}:
-                try:
-                    running_paths.append(os.path.realpath(f"/proc/{pid}/exe"))
-                except (FileNotFoundError, PermissionError):
-                    pass
-            if expected not in running_paths:
-                raise RuntimeError("GUI executable did not remain running after startup")
+
+def verify_running_gui(process: subprocess.Popen, gui: Path) -> None:
+    try:
+        expected = str(gui.resolve())
+        linux = sys.platform.startswith("linux")
+        running_pid = None
+        started = time.monotonic()
+        deadline = started + 20
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"GUI exited during startup with code {process.returncode}")
+            current_pid = linux_gui_pid(process.pid, expected) if linux else process.pid
+            if current_pid != running_pid:
+                running_pid = current_pid
+                started = time.monotonic()
+            if running_pid is not None and time.monotonic() - started >= 4:
+                return
+            time.sleep(0.25)
+        raise RuntimeError(f"GUI executable did not stay running for four seconds: {expected}")
     finally:
         if process.poll() is None:
             process.terminate()
@@ -543,6 +653,34 @@ def exercise_gui(gui: Path) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+
+
+def linux_gui_pid(wrapper_pid: int, expected: str) -> int | None:
+    # /proc/PID/task/PID/children depends on a kernel configuration option.
+    # PPid in /proc/PID/status is available on both Linux release architectures.
+    children = {}
+    for path in Path("/proc").iterdir():
+        if not path.name.isdecimal():
+            continue
+        try:
+            with (path / "status").open() as file:
+                parent = next((line.split()[1] for line in file if line.startswith("PPid:")), None)
+            if parent is not None:
+                children.setdefault(int(parent), []).append(int(path.name))
+        except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError):
+            continue
+
+    pending = [wrapper_pid]
+    seen = set()
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if os.path.realpath(f"/proc/{pid}/exe") == expected:
+            return pid
+        pending.extend(children.get(pid, ()))
+    return None
 
 
 FONT_SUFFIXES = {".ttf", ".ttc", ".otf", ".otc", ".woff", ".woff2"}
@@ -556,18 +694,16 @@ def inspect_distribution(root: Path, *, require_checksum: bool = True) -> str | 
     ]
     if font_files:
         raise RuntimeError(f"release package contains font files: {', '.join(sorted(font_files))}")
-    # These helpers are loaded beside the app host at runtime.  Publishing only
-    # the executable silently disables native OCR, so verify the package shape
-    # without requiring PowerShell, Swift, or platform OCR services to be present.
-    if sys.platform.startswith("win") and not (root / "windows-ocr.ps1").is_file():
-        raise RuntimeError("release package is missing windows-ocr.ps1")
-    if sys.platform == "darwin":
-        helper = root / "vision-ocr.swift"
-        if not helper.is_file():
-            raise RuntimeError("release package is missing vision-ocr.swift beside the CLI")
-        app_helper = root / "DocRedock.app" / "Contents" / "MacOS" / "vision-ocr.swift"
-        if (root / "DocRedock.app").is_dir() and not app_helper.is_file():
-            raise RuntimeError("release package is missing vision-ocr.swift beside the GUI")
+    marker = root / ".docredock-runtime"
+    if not marker.is_file() or marker.is_symlink() or marker.read_bytes() != b"rust\n":
+        raise RuntimeError("release package has an invalid Rust runtime marker")
+    retired_members = {
+        "docredock_native.dll", "libdocredock_native.dylib", "libdocredock_native.so",
+        "windows-ocr.ps1", "vision-ocr.swift",
+    }
+    for member in root.rglob("*"):
+        if member.name.lower() in retired_members:
+            raise RuntimeError(f"Rust package contains retired runtime file {member.relative_to(root)}")
 
     checksum_file = root / "BINARY-SHA256SUMS"
     if not checksum_file.is_file():
@@ -627,13 +763,10 @@ def exercise_pdf_render(root: Path, cli: Path) -> list[dict]:
     vector_extracted = root / "vector-pdf-extracted.md"
     # Two painted rectangles plus one open stroked path form a uniquely resolvable,
     # deliberately undirected vector edge. Native labels exercise the graph-to-Mermaid path.
-    vector_pdf.write_bytes(
-        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n"
-        b"2 0 obj << /Length 145 >> stream\n"
-        b"BT 1 0 0 1 0 0 Tm (Start) Tj 100 100 Td (End) Tj ET\n"
-        b"0 0 20 20 re S 100 100 20 20 re S 0 0 m 100 100 l S\n"
-        b"endstream\n%%EOF"
-    )
+    vector_pdf.write_bytes(pdf_fixture_bytes(
+        b"BT /F1 10 Tf 1 0 0 1 20 35 Tm (Start) Tj 160 0 Td (End) Tj ET\n"
+        b"10 20 80 40 re S 170 20 80 40 re S 90 40 m 170 40 l S\n"
+    ))
     vector_result = invoke(
         cli,
         ["export", str(vector_pdf), "--profile", "readable", "--output", str(vector_extracted), "--ocr", "off"],
@@ -656,14 +789,12 @@ def exercise_pdf_render(root: Path, cli: Path) -> list[dict]:
     # fallbacks, and three explicit arrowheads must remain directed.
     table_pdf = root / "review-table-grid.pdf"
     table_markdown_path = root / "review-table-grid.md"
-    table_pdf.write_bytes(
-        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 500 >> stream\n"
-        b"BT 1 0 0 1 10 10 Tm (A) Tj ET BT 1 0 0 1 110 10 Tm (B) Tj ET "
-        b"BT 1 0 0 1 10 40 Tm (C) Tj ET BT 1 0 0 1 110 40 Tm (D) Tj ET "
+    table_pdf.write_bytes(pdf_fixture_bytes(
+        b"BT /F1 10 Tf 1 0 0 1 10 10 Tm (A) Tj ET BT /F1 10 Tf 1 0 0 1 110 10 Tm (B) Tj ET "
+        b"BT /F1 10 Tf 1 0 0 1 10 40 Tm (C) Tj ET BT /F1 10 Tf 1 0 0 1 110 40 Tm (D) Tj ET "
         b"0 0 m 300 0 l S 0 30 m 300 30 l S 0 60 m 300 60 l S 0 90 m 300 90 l S "
         b"0 0 m 0 90 l S 100 0 m 100 90 l S 200 0 m 200 90 l S 300 0 m 300 90 l S\n"
-        b"endstream\n%%EOF"
-    )
+    ))
     table_result = invoke(cli, ["export", str(table_pdf), "--profile", "readable",
                                 "--output", str(table_markdown_path), "--ocr", "off"],
                           allowed=(0, 1), experimental=True)
@@ -689,16 +820,15 @@ def exercise_pdf_render(root: Path, cli: Path) -> list[dict]:
 
     flow_pdf = root / "review-directed-flow.pdf"
     flow_markdown_path = root / "review-directed-flow.md"
-    flow_pdf.write_bytes(
-        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 900 >> stream\n"
-        b"BT 1 0 0 1 10 120 Tm (START) Tj ET BT 1 0 0 1 210 120 Tm (CHECK) Tj ET "
-        b"BT 1 0 0 1 410 200 Tm (OK) Tj ET BT 1 0 0 1 410 40 Tm (NG) Tj ET "
-        b"BT 1 0 0 1 350 172 Tm (YES) Tj ET BT 1 0 0 1 350 68 Tm (NO) Tj ET "
+    flow_pdf.write_bytes(pdf_fixture_bytes(
+        b"BT /F1 10 Tf 1 0 0 1 10 120 Tm (START) Tj ET BT /F1 10 Tf 1 0 0 1 210 120 Tm (CHECK) Tj ET "
+        b"BT /F1 10 Tf 1 0 0 1 410 200 Tm (OK) Tj ET BT /F1 10 Tf 1 0 0 1 410 40 Tm (NG) Tj ET "
+        b"BT /F1 10 Tf 1 0 0 1 334 176 Tm (YES) Tj ET BT /F1 10 Tf 1 0 0 1 344 64 Tm (NO) Tj ET "
         b"0 100 100 50 re S 200 100 100 50 re S 400 180 100 50 re S 400 20 100 50 re S "
         b"100 125 m 200 125 l S 200 125 m 188 133 l 188 117 l h f "
         b"300 135 m 400 205 l S 400 205 m 384 204 l 392 190 l h f "
-        b"300 115 m 400 45 l S 400 45 m 392 60 l 384 46 l h f\nendstream\n%%EOF"
-    )
+        b"300 115 m 400 45 l S 400 45 m 392 60 l 384 46 l h f\n"
+    ))
     flow_result = invoke(cli, ["export", str(flow_pdf), "--profile", "readable",
                                "--output", str(flow_markdown_path), "--ocr", "off"],
                          allowed=(0, 1), experimental=True)
@@ -718,12 +848,7 @@ def exercise_pdf_render(root: Path, cli: Path) -> list[dict]:
 
     partial_pdf = root / "partial-vector-pdf.pdf"
     partial_extracted = root / "partial-vector-pdf-extracted.md"
-    partial_pdf.write_bytes(
-        b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n"
-        b"2 0 obj << /Length 56 >> stream\n"
-        b"0 0 m 10 10 20 0 30 10 c S\n"
-        b"endstream\n%%EOF"
-    )
+    partial_pdf.write_bytes(pdf_fixture_bytes(b"0 0 m 10 10 20 0 30 10 c S\n"))
     partial_result = invoke(
         cli,
         ["export", str(partial_pdf), "--profile", "readable", "--output", str(partial_extracted), "--ocr", "off"],
@@ -745,10 +870,8 @@ def exercise_pdf_render(root: Path, cli: Path) -> list[dict]:
     # PDF instead of trusting a fixture name or a unit-test-only counter.
     dense_pdf = root / "dense-vector.pdf"
     dense_markdown = root / "dense-vector.md"
-    dense_paths = b"BT 1 0 0 1 10 10 Tm (DENSE_NATIVE_TEXT) Tj ET\n" + b"".join(b"0 0 m 10 10 l S\n" for _ in range(10_000))
-    dense_pdf.write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length "
-                          + str(len(dense_paths)).encode("ascii") + b" >> stream\n"
-                          + dense_paths + b"endstream\n%%EOF")
+    dense_paths = b"0 0 m 10 10 l S\n" * 10_000
+    dense_pdf.write_bytes(pdf_fixture_bytes(dense_paths + b"BT /F1 10 Tf 1 0 0 1 20 20 Tm (DENSE_NATIVE_TEXT) Tj ET\n"))
     dense_started = time.monotonic()
     dense_result = invoke(cli, ["export", str(dense_pdf), "--profile", "readable", "--output", str(dense_markdown), "--ocr", "off"],
                           allowed=(0, 1), experimental=True)
@@ -948,6 +1071,13 @@ def exercise_linux_install(package_root: Path, expected_version: str) -> None:
         marker = prefix / "lib" / "docredock" / ".docredock-managed"
         if not launcher.exists() or not desktop.is_file():
             raise RuntimeError("Linux installer did not create CLI and desktop launchers")
+        for name in (
+            "THIRD-PARTY-NOTICES.txt", "RUST-DESKTOP-FONT-NOTICES.txt",
+            "RUST-DESKTOP-TLS-NOTICES.txt", "RUST-RENDER-NOTICES.txt",
+        ):
+            package_notice = package_root / name
+            if package_notice.is_file() and (marker.parent / name).read_bytes() != package_notice.read_bytes():
+                raise RuntimeError(f"Linux installer changed {name}")
         if marker.read_text(encoding="utf-8") != "DocRedock-managed-install-v1\n":
             raise RuntimeError("Linux installer did not create the exact ownership marker")
         if f"Exec={prefix}/bin/docredock-gui" not in desktop.read_text(encoding="utf-8"):
@@ -993,42 +1123,112 @@ def exercise_linux_install(package_root: Path, expected_version: str) -> None:
             raise RuntimeError("Linux uninstaller left managed launchers behind")
 
 
+def smoke_rust_distribution(cli: Path, gui: Path, expected_version: str, gui_mode: str) -> str:
+    checksum = inspect_distribution(cli.parent)
+    font_notices = (cli.parent / "RUST-DESKTOP-FONT-NOTICES.txt").read_text(encoding="utf-8")
+    if any(name not in font_notices for name in (
+        "Hack-Regular.txt", "UFL.txt", "OFL.txt", "emoji-icon-font-mit-license.txt", "egui-icons.txt",
+    )):
+        raise RuntimeError("Rust package is missing bundled font notices")
+    tls_notices = (cli.parent / "RUST-DESKTOP-TLS-NOTICES.txt").read_text(encoding="utf-8")
+    if any(f"{name} " not in tls_notices for name in (
+        "ring", "rustls", "rustls-pki-types", "rustls-webpki",
+        "ureq", "ureq-proto", "webpki-roots",
+    )):
+        raise RuntimeError("Rust package is missing bundled TLS notices")
+    render_notices = (cli.parent / "RUST-RENDER-NOTICES.txt").read_text(encoding="utf-8")
+    if any(f"{name} " not in render_notices for name in (
+        "pulldown-cmark", "pulldown-cmark-escape", "ttf-parser", "unicase",
+    )):
+        raise RuntimeError("Rust package is missing renderer dependency notices")
+    for executable in (cli, gui):
+        version = invoke(executable, ["--version"], allowed=(0,))
+        if version.stdout.strip() not in (
+            f"DocRedock {expected_version}",
+            f"DocRedock {expected_version}-public-beta",
+        ):
+            raise RuntimeError(f"unexpected {executable.name} version: {version.stdout.strip()}")
+    verify_cli_launcher(cli, expected_version)
+    inspect_gui_binary(cli)
+    inspect_gui_binary(gui)
+    if sys.platform.startswith("linux"):
+        for script in ("install.sh", "uninstall.sh"):
+            path = cli.parent / script
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise RuntimeError(f"Rust package is missing executable {script}")
+    exercise_linux_install(cli.parent, expected_version)
+    if gui_mode == "startup":
+        exercise_gui(gui)
+
+    with tempfile.TemporaryDirectory(prefix="docredock-rust-release-") as temporary:
+        root = Path(temporary)
+        source = root / "sample.docx"
+        markdown = root / "sample.md"
+        restored = root / "restored.docx"
+        create_docx(source)
+        invoke(cli, ["export", str(source), "--profile", "roundtrip",
+                     "--sidecar", "zip", "-o", str(markdown)], allowed=(0,), experimental=True)
+        visible = markdown.read_text(encoding="utf-8")
+        if "Before" not in visible or HIDDEN_SENTINELS["docx"] in visible:
+            raise RuntimeError("Rust round-trip projection violates its visible text contract")
+        invoke(cli, ["preflight", str(markdown)], allowed=(0,), experimental=True)
+        invoke(cli, ["restore", str(markdown), "--output", str(restored)], allowed=(0,), experimental=True)
+        if source.read_bytes() != restored.read_bytes():
+            raise RuntimeError("Rust package failed byte-identical restoration")
+
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                "name": "export_markdown",
+                "arguments": {"path": str(source), "output_dir": str(root / "mcp"),
+                              "content_policy": "sanitized", "revisions": "final"},
+            }},
+        ]
+        mcp = subprocess.run(
+            [str(cli), "mcp"], text=True, encoding="utf-8", capture_output=True,
+            input="".join(json.dumps(message) + "\n" for message in messages),
+            timeout=30, check=True,
+        )
+        replies = {reply["id"]: reply["result"]
+                   for reply in map(json.loads, mcp.stdout.splitlines())}
+        tools = {tool["name"] for tool in replies[2]["tools"]}
+        required = {"export_markdown", "export_html", "export_ai_package", "package_review",
+                    "package_search", "package_read", "read_source"}
+        if replies[1]["protocolVersion"] != "2025-06-18" or not required <= tools:
+            raise RuntimeError("Rust package failed MCP negotiation or omitted a document tool")
+        exported = replies[3]
+        if exported.get("isError") or exported["structuredContent"]["results"][0]["output_format"] != "markdown":
+            raise RuntimeError("Rust MCP did not return the expected Markdown result")
+        if HIDDEN_SENTINELS["docx"] in json.dumps(exported):
+            raise RuntimeError("Rust MCP included hidden source text")
+    print("Rust distribution passed launcher, install, round-trip, and MCP checks.")
+    if checksum is None:
+        raise RuntimeError("the Rust distribution must have a verified checksum manifest")
+    return checksum
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--gui", required=True, type=Path)
     parser.add_argument("--gui-mode", choices=("startup", "binary"), default="startup")
+    parser.add_argument("--runtime", choices=("rust",), default="rust")
     parser.add_argument("--expected-version", required=True, help="release version without the v prefix")
     parser.add_argument("--evidence-json", type=Path, default=Path("artifacts/visual-semantics-evidence.json"))
+    parser.add_argument("--release-parity", action="store_true", help="Run the existing full release gates on an extracted Rust distribution.")
     parser.add_argument("--rid", default=os.environ.get("RELEASE_RID", "unknown"))
     args = parser.parse_args()
     cli = args.cli.resolve()
     gui = args.gui.resolve()
     if not cli.is_file() or not gui.is_file():
         raise SystemExit("extracted GUI and CLI executables are required")
-
-    repository_root = Path(__file__).resolve().parents[1]
-    direct_cli_root = (repository_root / "artifacts" / "cli").resolve()
-    direct_gui_root = (repository_root / "artifacts" / "gui").resolve()
-    direct_publish = (
-        cli.parent.parent == direct_cli_root
-        and gui.parent.parent == direct_gui_root
-        and cli.parent.name == gui.parent.name
-    )
-    if direct_publish:
-        inspect_distribution(cli.parent, require_checksum=False)
-        inspect_distribution(gui.parent, require_checksum=False)
-        package_checksum = None
-        distribution_kind = "direct-publish"
-    else:
-        package_checksum = inspect_distribution(cli.parent)
-        distribution_kind = "extracted-package"
-    version = invoke(cli, ["--version"])
-    if not version.stdout.strip().startswith(f"DocRedock {args.expected_version}"):
-        raise RuntimeError(f"unexpected CLI version: {version.stdout.strip()}")
-    verify_cli_launcher(cli, args.expected_version)
+    package_checksum = smoke_rust_distribution(cli, gui, args.expected_version, args.gui_mode)
+    if not args.release_parity:
+        return 0
     verify_local_markdown_links(cli.parent)
-    exercise_linux_install(cli.parent, args.expected_version)
     blocked = invoke(cli, ["restore", "missing.md"], allowed=(4,))
     if "DOCREDOCK_ENABLE_EXPERIMENTAL=1" not in blocked.stdout:
         raise RuntimeError("experimental command did not explain the opt-in environment variable")
@@ -1038,14 +1238,12 @@ def main() -> int:
         docx_projection = exercise_format(root, cli, "docx", "word/document.xml", create_docx)
         exercise_format(root, cli, "xlsx", "xl/worksheets/sheet1.xml", create_xlsx)
         exercise_format(root, cli, "pptx", "ppt/slides/slide1.xml", create_pptx)
+        rust_review_evidence = exercise_rust_review_exports(root, cli)
         visual_evidence = exercise_visual_semantics(root, cli)
         pdf_semantic_cases = exercise_pdf_render(root, cli)
         exercise_pack_and_tamper(root, cli, docx_projection)
         exercise_output_collision_guard(root, cli)
         exercise_literal_markdown_syntax(root, cli)
-        inspect_gui_binary(gui)
-        if args.gui_mode == "startup":
-            exercise_gui(gui)
     doctor_capability_status = exercise_capability_ux(cli)
 
     gui_result = "GUI binary integrity/architecture and startup" if args.gui_mode == "startup" else "GUI binary integrity/architecture"
@@ -1071,12 +1269,14 @@ def main() -> int:
         "target_version": args.expected_version,
         "commit": os.environ.get("GITHUB_SHA", "local"),
         "product_source_commit": os.environ.get("PRODUCT_SOURCE_COMMIT", os.environ.get("GITHUB_SHA", "local")),
+        "runtime": args.runtime,
         "release_workflow_commit": os.environ.get("RELEASE_WORKFLOW_COMMIT", os.environ.get("GITHUB_SHA", "local")),
         "rid": args.rid,
-        "distribution_kind": distribution_kind,
+        "distribution_kind": "extracted-package",
         "package_checksum_sha256": package_checksum,
         "doctor_capability_status": doctor_capability_status,
         "pdf_semantic_cases": pdf_semantic_cases,
+        "rust_review_exports": rust_review_evidence,
         "visual_semantics": {
             "fixture_families": ["docx", "xlsx", "pptx", "pdf"],
             "assertion": "structured Mermaid graph smoke plus fallback diagnostics",

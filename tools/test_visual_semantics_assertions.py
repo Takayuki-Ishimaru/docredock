@@ -14,6 +14,8 @@ from visual_semantics_qa import (
     RelationCase,
     build_evidence,
     classify_tier,
+    docx_touching_detached_control,
+    evaluate_cli_result,
     expected_relations,
     format_gate,
     generate_perturbation_corpus,
@@ -233,9 +235,9 @@ flowchart LR
                          expected_relations(far_label))
         self.assertEqual((), expected_relations(textless))
 
-    def test_detached_arrowhead_does_not_make_the_docx_shaft_directional(self):
+    def test_detached_arrowhead_relations_by_format(self):
         expected = {
-            "docx": (("START", "END", "undirected", None),),
+            "docx": (),
             "pptx": (("START", "END", "directed", None),),
             "xlsx": (),
             "pdf": (("START", "END", "directed", None),),
@@ -244,6 +246,67 @@ flowchart LR
             if spec.operation == "arrowhead-separated":
                 with self.subTest(format=spec.format):
                     self.assertEqual(expected[spec.format], expected_relations(spec))
+
+    def test_docx_detached_head_has_no_native_binding_and_leaves_shaft_gaps(self):
+        control = docx_touching_detached_control()
+        specs = tuple(spec for spec in generate_perturbation_corpus(("docx",))
+                      if spec.operation in {"arrowhead-removed", "arrowhead-separated"}) + (control,)
+        namespaces = {
+            "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        }
+
+        def bounds(shape, dimension):
+            transform = shape.find(".//a:xfrm", namespaces)
+            start = int(transform.find("a:off", namespaces).attrib[dimension])
+            size = int(transform.find("a:ext", namespaces).attrib["c" + dimension])
+            return start, start + size
+
+        detached_heads = []
+        with tempfile.TemporaryDirectory() as directory:
+            paths = materialize_perturbation_corpus(Path(directory), specs)
+            for spec, path in zip(specs, paths):
+                with self.subTest(operation=spec.operation):
+                    with zipfile.ZipFile(path) as archive:
+                        root = ET.fromstring(archive.read("word/document.xml"))
+                    drawing = root.find(".//w:drawing", namespaces)
+                    nodes = {shape.find(".//a:cNvPr", namespaces).attrib["name"]: shape
+                             for shape in drawing}
+                    shaft = nodes["edge"]
+                    for tag in ("stCxn", "endCxn", "headEnd", "tailEnd"):
+                        self.assertIsNone(shaft.find(f".//a:{tag}", namespaces), tag)
+                    source_right = bounds(nodes["START"], "x")[1]
+                    target_left = bounds(nodes["END"], "x")[0]
+                    shaft_left, shaft_right = bounds(shaft, "x")
+                    triangles = [shape for shape in drawing
+                                 if shape.find(".//a:prstGeom", namespaces).get("prst") == "triangle"]
+                    if spec.operation == "arrowhead-separated":
+                        self.assertEqual(1, len(triangles))
+                        detached_heads.append(ET.tostring(triangles[0]))
+                        self.assertGreater(shaft_left, source_right)
+                        self.assertLess(shaft_right, target_left)
+                        self.assertEqual((), expected_relations(spec))
+                    else:
+                        self.assertEqual((source_right, target_left), (shaft_left, shaft_right))
+                        self.assertEqual((("START", "END", "undirected", None),),
+                                         expected_relations(spec))
+                        if spec == control:
+                            self.assertEqual(1, len(triangles))
+                            detached_heads.append(ET.tostring(triangles[0]))
+                            self.assertLess(bounds(shaft, "y")[1], bounds(triangles[0], "y")[0])
+                            prefix = "```mermaid\nflowchart LR\ns[START]\ne[END]\n"
+                            for edge, status in [("s --- e", "passed"), ("s --> e", "failed"),
+                                                 ("", "failed")]:
+                                markdown = prefix + edge + "\n```\n"
+                                _, record = evaluate_cli_result(
+                                    spec, path, mode_for_spec(spec), CliRunResult(markdown),
+                                    parse_markdown,
+                                )
+                                self.assertEqual(status, record["status"], edge)
+                        else:
+                            self.assertEqual([], triangles)
+        self.assertEqual(2, len(detached_heads))
+        self.assertEqual(detached_heads[0], detached_heads[1])
 
     def test_textless_synthetic_cli_relation_is_diagnostic_not_false_edge(self):
         spec = next(item for item in generate_perturbation_corpus(("docx",))

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ if str(TOOLS_ROOT) not in sys.path:
     sys.path.insert(0, str(TOOLS_ROOT))
 
 from generate_complex_xlsx import generate_complex_xlsx
+from rust_cli import CliResolutionError, resolve_cli
 from visual_semantics_assertions import evaluate as evaluate_mermaid_graph
 
 try:
@@ -82,7 +84,7 @@ def discover_tool(env_var: str, path_names: list, known_paths: list) -> dict:
 
     return {"path": None, "source": None}
 
-def discover_all_tools() -> dict:
+def discover_all_tools(cli: Path, *, supplied: bool) -> dict:
     home = Path.home()
     codex_native = (
         home / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "native"
@@ -91,11 +93,8 @@ def discover_all_tools() -> dict:
         home / ".cache" / "codex-runtimes" / "codex-primary-runtime" / "dependencies" / "bin" / "override"
     )
 
-    dotnet = discover_tool(
-        "DRMD_DOTNET",
-        ["dotnet"],
-        [REPO_ROOT / ".tmp" / "dotnet" / "dotnet"],
-    )
+    converter = {"cli": {"path": str(cli), "source": "--cli" if supplied else "cargo build",
+                         "sha256": sha256(cli)}}
     soffice = discover_tool(
         "DRMD_SOFFICE",
         ["soffice"],
@@ -122,19 +121,20 @@ def discover_all_tools() -> dict:
         ["qlmanage"],
         [Path("/usr/bin/qlmanage")],
     )
-    return {"dotnet": dotnet, "soffice": soffice, "pdftoppm": pdftoppm, "qlmanage": qlmanage}
+    return {**converter, "soffice": soffice, "pdftoppm": pdftoppm, "qlmanage": qlmanage}
 
 # --------------------------------------------------------------------------
 # サブプロセス実行
 # --------------------------------------------------------------------------
 
 def run_cmd(cmd: list, cwd: Optional[Path] = None, timeout: int = 120,
-            environment: Optional[dict[str, str]] = None) -> dict:
+            environment: Optional[dict[str, str]] = None, encoding: Optional[str] = None) -> dict:
     start = time.time()
     try:
         proc = subprocess.run(
             cmd, cwd=str(cwd) if cwd else None,
             capture_output=True, text=True, timeout=timeout, env=environment,
+            encoding=encoding, errors="replace" if encoding else None,
         )
         return {
             "command": cmd,
@@ -145,11 +145,17 @@ def run_cmd(cmd: list, cwd: Optional[Path] = None, timeout: int = 120,
             "timed_out": False,
         }
     except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode(encoding or "utf-8", errors="replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(encoding or "utf-8", errors="replace")
         return {
             "command": cmd,
             "returncode": None,
-            "stdout": exc.stdout or "",
-            "stderr": (exc.stderr or "") + f"\n[harness] timed out after {timeout}s",
+            "stdout": stdout,
+            "stderr": stderr + f"\n[harness] timed out after {timeout}s",
             "elapsed_sec": round(time.time() - start, 2),
             "timed_out": True,
         }
@@ -172,56 +178,46 @@ def classify_export_status(returncode: Optional[int]) -> str:
         return "success_with_warnings"
     return "failed"
 
-# CLI の起動方法 (初回の cli_command 呼び出しで 1 回だけ決める)。
-_CLI_COMMAND: Optional[list] = None
+def _output_stamp(path: Path) -> Optional[tuple[int, int, int, int]]:
+    try:
+        item = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(item.st_mode):
+        return None
+    return item.st_dev, item.st_ino, item.st_mtime_ns, item.st_size
 
-def cli_command(dotnet_path: str) -> list:
-    """CLI を 1 回だけビルドし、以後は DLL を直接起動するコマンド接頭辞を返す。
 
-    書き出しごとに `dotnet run` すると、そのたびに MSBuild がプロジェクト全体を評価して
-    最新性を確認し、ワーカーノード (1 個約 100MB、コア数ぶん) を常駐させる。3 対象で 15 回前後
-    書き出すこのハーネスでは、それがメモリと時間の大半だった。ビルドは MSBuild ノードの再利用と
-    コンパイラサーバーを切って行い、終了後に常駐プロセスを残さない。ビルドできなかった場合だけ
-    従来どおり `dotnet run` に戻す。並列度 4 はビルドのピークを約 2GB から約 1GB に抑える
-    (この規模のソリューションでは遅くならない)。"""
-    global _CLI_COMMAND
-    if _CLI_COMMAND is not None:
-        return _CLI_COMMAND
-    build = run_cmd(
-        [dotnet_path, "build", "src/DocRedock.Cli", "-c", "Release", "--nologo", "-v", "q",
-         "-m:4", "-nodeReuse:false", "-p:UseSharedCompilation=false"],
-        cwd=REPO_ROOT, timeout=900,
-    )
-    built = sorted((REPO_ROOT / "src" / "DocRedock.Cli" / "bin" / "Release").glob("*/DocRedock.Cli.dll"),
-                   key=lambda path: path.stat().st_mtime, reverse=True)
-    if build["returncode"] == 0 and built:
-        _CLI_COMMAND = [dotnet_path, str(built[0])]
-        print(f"[conversion-qa] CLI built once; exports run {built[0]}")
-    else:
-        _CLI_COMMAND = [dotnet_path, "run", "--project", "src/DocRedock.Cli", "-c", "Release", "--"]
-        print("[conversion-qa] CLI build failed; falling back to `dotnet run` for every export", file=sys.stderr)
-    return _CLI_COMMAND
-
-def run_export(dotnet_path: str, source: Path, profile: str, output: Path,
-                timeout: int = EXPORT_TIMEOUT_SEC, ocr_mode: str = "off") -> dict:
+def run_export(command: list[str], source: Path, profile: str, output: Path,
+               timeout: int = EXPORT_TIMEOUT_SEC, ocr_mode: str = "off") -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        *cli_command(dotnet_path),
+        *command,
         "export", str(source), "--profile", profile, "--output", str(output), "--force", "--quiet",
         # 変換ロジックの検証を OCR エンジン差 (Vision/Tesseract の有無) から切り離す。
         # 画像内限定文字列の not_contains guard も OCR off が前提。
         # "ocr": true の項目だけは ocr_mode="auto" の第2エクスポートで評価する。
         "--ocr", ocr_mode,
     ]
+    if source.suffix.lower() == ".pdf":
+        cmd.append("--allow-pdf")
+    if ocr_mode != "off":
+        cmd.append("--json")
     environment = os.environ.copy()
     if profile == "roundtrip":
         environment["DOCREDOCK_ENABLE_EXPERIMENTAL"] = "1"
     else:
         environment.pop("DOCREDOCK_ENABLE_EXPERIMENTAL", None)
-    result = run_cmd(cmd, cwd=REPO_ROOT, timeout=timeout, environment=environment)
+    before = _output_stamp(output)
+    result = run_cmd(cmd, cwd=REPO_ROOT, timeout=timeout, environment=environment, encoding="utf-8")
     result["profile"] = profile
     result["output_path"] = str(output)
     result["status"] = classify_export_status(result["returncode"])
+    if result["status"] in ("success", "success_with_warnings"):
+        after = _output_stamp(output)
+        if after is None or before == after:
+            result["status"] = "error"
+            result["stderr"] += "\n[harness] CLI did not write a new export"
     return result
 
 # --------------------------------------------------------------------------
@@ -293,35 +289,72 @@ def evaluate_item(md_text: str, item: dict) -> dict:
 def evaluate_expectations(md_text: str, data: dict) -> list:
     return [evaluate_item(md_text, item) for item in data.get("items", [])]
 
-def run_ocr_item_checks(dotnet_path, target: Path, out_dir: Path, items: list, result: dict) -> list:
+def _json_object(stdout: str) -> dict:
+    try:
+        value = json.loads(stdout)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _recorded_ocr(info: dict) -> bool:
+    report = _json_object(info["stdout"])
+    if report.get("schema") != "docredock.export.v2":
+        return False
+    rows = report.get("results")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    diagnostics = rows[0].get("diagnostics")
+    return isinstance(diagnostics, list) and any(
+        isinstance(item, dict) and item.get("code") == "RustOcrProjection"
+        for item in diagnostics
+    )
+
+
+def _ocr_unavailable(command: list[str]) -> bool:
+    result = run_cmd([*command, "doctor", "--json"], cwd=REPO_ROOT, timeout=30, encoding="utf-8")
+    if result["returncode"] not in (0, 1):
+        return False
+    report = _json_object(result["stdout"])
+    capabilities = report.get("capabilities")
+    if report.get("schema_version") != "1" or not isinstance(capabilities, list):
+        return False
+    engines = [item for item in capabilities if isinstance(item, dict) and item.get("id") == "ocr-engine"]
+    return len(engines) == 1 and engines[0].get("status") == "unavailable"
+
+
+def run_ocr_item_checks(command: list[str], target: Path, out_dir: Path, items: list,
+                        result: dict, *, require_ocr: bool = False) -> list:
     """"ocr": true の項目は OCR 有効 (--ocr auto) の第2エクスポートに対して評価する。
 
-    OCR エンジンが無い環境では判定せず skipped として報告する (fail 扱いにしない)。"""
+    OCR エンジンが無い環境では既定で skipped として報告する。
+    --require-ocr では実際の抽出の証拠がないと失敗する。"""
     checks = []
     ocr_md = None
-    skip_detail = None
-    if dotnet_path is None:
-        skip_detail = "skipped: dotnet not found"
+    problem = "readable export with --ocr auto did not produce OCR evidence"
+    may_skip = False
+    ocr_out = out_dir / "ocr" / (target.stem + ".md")
+    info = run_export(command, target, "readable", ocr_out, ocr_mode="auto")
+    result.setdefault("export", {})["readable_ocr"] = info
+    if info["status"] in ("success", "success_with_warnings"):
+        try:
+            ocr_md = ocr_out.read_text(encoding="utf-8")
+        except OSError as exc:
+            problem = f"failed to read {ocr_out}: {exc}"
     else:
-        ocr_out = out_dir / "ocr" / (target.stem + ".md")
-        info = run_export(dotnet_path, target, "readable", ocr_out, ocr_mode="auto")
-        result.setdefault("export", {})["readable_ocr"] = info
-        if info["status"] in ("success", "success_with_warnings"):
-            try:
-                ocr_md = ocr_out.read_text(encoding="utf-8")
-            except OSError as exc:
-                skip_detail = f"skipped: failed to read {ocr_out}: {exc}"
-        else:
-            skip_detail = "skipped: readable export with --ocr auto failed"
-        if ocr_md is not None and '<details class="ocr-extraction"' not in ocr_md:
-            ocr_md = None
-            skip_detail = "skipped: no OCR engine/extraction available on this machine"
+        problem = "readable export with --ocr auto failed"
+    if ocr_md is not None and '<details class="ocr-extraction"' not in ocr_md and not _recorded_ocr(info):
+        ocr_md = None
+        if not require_ocr and _ocr_unavailable(command):
+            may_skip = True
+            problem = "no OCR engine/extraction available on this machine"
     for item in items:
         if ocr_md is None:
             check = evaluate_item("", item)
             check["pass"] = False
-            check["skipped"] = True
-            check["detail"] = skip_detail or "skipped"
+            check["skipped"] = may_skip
+            prefix = "skipped: " if may_skip else "OCR required: " if require_ocr else ""
+            check["detail"] = prefix + problem
         else:
             check = evaluate_item(ocr_md, item)
             check["detail"] += " [ocr export]"
@@ -478,7 +511,7 @@ def render_original(source: Path, out_dir: Path, tools: dict, requested: bool) -
 # --------------------------------------------------------------------------
 
 def process_target(target: Path, expectations_path: Optional[Path], out_dir: Path,
-                    tools: dict, do_render: bool) -> dict:
+                    tools: dict, do_render: bool, *, require_ocr: bool = False) -> dict:
     result = {
         "target": target.name,
         "target_path": str(target),
@@ -489,48 +522,43 @@ def process_target(target: Path, expectations_path: Optional[Path], out_dir: Pat
         "release_workflow_commit": os.environ.get("RELEASE_WORKFLOW_COMMIT", os.environ.get("GITHUB_SHA", "local")),
         "fixture_sha256": sha256(target),
         "tooling": tools,
+        "ocr_required": require_ocr,
         "warnings": [],
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    dotnet = tools["dotnet"]["path"]
-    export_info = {}
+    command = [tools["cli"]["path"]]
     md_text = None
-
-    if not dotnet:
-        result["warnings"].append("dotnet not found; export skipped entirely")
-        export_info["readable"] = {"status": "error", "returncode": None}
-        export_info["roundtrip"] = {"status": "error", "returncode": None}
-    else:
-        # 実運用と同じ資産ディレクトリ名 (<stem>.assets/) になるよう、出力名は元ファイルの stem に合わせる
-        readable_out = out_dir / (target.stem + ".md")
-        export_info["readable"] = run_export(dotnet, target, "readable", readable_out)
-        if export_info["readable"]["status"] in ("success", "success_with_warnings"):
-            try:
-                md_text = readable_out.read_text(encoding="utf-8")
-            except OSError as exc:
-                result["warnings"].append(f"failed to read {readable_out}: {exc}")
-
-        roundtrip_out = out_dir / "roundtrip" / (target.stem + ".md")
-        export_info["roundtrip"] = run_export(dotnet, target, "roundtrip", roundtrip_out)
-
+    # Keep the same output stem as the source for relative asset links.
+    readable_out = out_dir / (target.stem + ".md")
+    roundtrip_out = out_dir / "roundtrip" / (target.stem + ".md")
+    export_info = {"readable": run_export(command, target, "readable", readable_out)}
+    if export_info["readable"]["status"] in ("success", "success_with_warnings"):
+        try:
+            md_text = readable_out.read_text(encoding="utf-8")
+        except OSError as exc:
+            result["warnings"].append(f"failed to read {readable_out}: {exc}")
+    export_info["roundtrip"] = run_export(command, target, "roundtrip", roundtrip_out)
     result["export"] = export_info
     output_evidence = {}
     for mode, path, info in (
-        ("readable", out_dir / (target.stem + ".md"), export_info["readable"]),
-        ("roundtrip", out_dir / "roundtrip" / (target.stem + ".md"), export_info["roundtrip"]),
+        ("readable", readable_out, export_info["readable"]),
+        ("roundtrip", roundtrip_out, export_info["roundtrip"]),
     ):
-        evidence = {"mode": mode, "output_sha256": sha256(path) if path.is_file() else None,
+        written = info.get("status") in ("success", "success_with_warnings")
+        evidence = {"mode": mode, "output_sha256": sha256(path) if path.is_file() and written else None,
                     "decision": info.get("status", "not-run"), "repeat_output_sha256": None, "deterministic": None}
-        if info.get("status") in ("success", "success_with_warnings"):
+        if written:
             # Keep the same output basename so generated relative asset links are
             # byte-identical; isolate the second run in its own directory instead.
             repeated = path.parent / ".determinism" / path.name
-            repeated_info = run_export(dotnet, target, mode, repeated)
-            evidence["repeat_output_sha256"] = sha256(repeated) if repeated.is_file() else None
+            repeated_info = run_export(command, target, mode, repeated)
+            repeated_written = repeated_info.get("status") in ("success", "success_with_warnings")
+            if repeated.is_file() and repeated_written:
+                evidence["repeat_output_sha256"] = sha256(repeated)
             evidence["deterministic"] = (
-                repeated_info.get("status") in ("success", "success_with_warnings")
+                repeated_written
                 and evidence["output_sha256"] == evidence["repeat_output_sha256"]
             )
             if not evidence["deterministic"]:
@@ -556,7 +584,9 @@ def process_target(target: Path, expectations_path: Optional[Path], out_dir: Pat
             else:
                 result["warnings"].append("readable export unavailable; expectations were not evaluated")
             if ocr_items:
-                checks.extend(run_ocr_item_checks((tools.get("dotnet") or {}).get("path"), target, out_dir, ocr_items, result))
+                checks.extend(run_ocr_item_checks(
+                    command, target, out_dir, ocr_items, result, require_ocr=require_ocr,
+                ))
         except (OSError, json.JSONDecodeError) as exc:
             result["warnings"].append(f"failed to load expectations {expectations_path}: {exc}")
 
@@ -581,12 +611,8 @@ def process_target(target: Path, expectations_path: Optional[Path], out_dir: Pat
 
     result["render"] = render_original(target, out_dir / "render", tools, do_render)
 
-    readable_rc = export_info["readable"].get("returncode")
-    roundtrip_rc = export_info["roundtrip"].get("returncode")
-    export_failed = (
-        readable_rc is None or readable_rc >= 2
-        or roundtrip_rc is None or roundtrip_rc >= 2
-    )
+    export_failed = any(export_info[profile].get("status") not in ("success", "success_with_warnings")
+                        for profile in ("readable", "roundtrip"))
     guard_failed = result["check_summary"]["guard"]["fail"] > 0
     determinism_failed = any(item.get("deterministic") is False for item in output_evidence.values())
     result["target_failed"] = bool(export_failed or guard_failed or determinism_failed)
@@ -646,6 +672,9 @@ def render_report_md(result: dict) -> str:
     lines.append(f"- product_source_commit: `{result.get('product_source_commit', 'local')}`")
     lines.append(f"- release_workflow_commit: `{result.get('release_workflow_commit', 'local')}`")
     lines.append(f"- fixture_sha256: `{result.get('fixture_sha256', '')}`")
+    cli = result.get("tooling", {}).get("cli")
+    if cli:
+        lines.append(f"- CLI: `{cli['path']}` (SHA-256 `{cli['sha256']}`)")
     lines.append(f"- output_evidence: `{json.dumps(result.get('output_evidence', {}), sort_keys=True)}`")
     lines.append(f"- mode_checks: `{json.dumps(result.get('mode_checks', {}), sort_keys=True)}`")
     lines.append(f"- status: **{result['status']}**")
@@ -805,6 +834,16 @@ def _resolve_out_dir(default_root: Path, target: Path, override: Optional[str]) 
         return Path(override).resolve()
     return default_root / target.name
 
+
+def _executable_path(value: str) -> Path:
+    try:
+        path = Path(value).expanduser().resolve()
+        if _is_executable(str(path)):
+            return path
+    except (ValueError, OSError, RuntimeError):
+        pass
+    raise argparse.ArgumentTypeError(f"expected an executable file: {value}")
+
 def parse_args(argv: Optional[list] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="DRMD conversion QA harness: export -> expectations check -> render -> report",
@@ -820,6 +859,10 @@ def parse_args(argv: Optional[list] = None) -> argparse.Namespace:
         help="--file 用の expectations.json を明示指定 (省略時は <stem>.expectations.json を隣接探索)",
     )
     parser.add_argument("--render", action="store_true", help="原本を PDF 経由で PNG にレンダリングする")
+    parser.add_argument("--cli", metavar="PATH", type=_executable_path,
+                        help="ビルド済み DocRedock CLI を直接実行する")
+    parser.add_argument("--require-ocr", action="store_true",
+                        help="OCR の期待項目で、実際の OCR 抽出を必須とする")
     parser.add_argument(
         "--out",
         help="--file 用の出力ディレクトリ (既定: artifacts/conversion-qa/<target名>/)",
@@ -839,7 +882,16 @@ def _print_tools(tools: dict) -> None:
 
 def main(argv: Optional[list] = None) -> int:
     args = parse_args(argv)
-    tools = discover_all_tools()
+    target = Path(args.file).resolve() if args.file else None
+    if target is not None and not target.is_file():
+        print(f"[conversion-qa] file not found: {target}", file=sys.stderr)
+        return 2
+    try:
+        cli = resolve_cli(os.fspath(args.cli) if args.cli is not None else None, repo_root=REPO_ROOT)
+    except CliResolutionError as exc:
+        print(f"[conversion-qa] {exc}", file=sys.stderr)
+        return 2
+    tools = discover_all_tools(cli, supplied=args.cli is not None)
     _print_tools(tools)
 
     if args.all:
@@ -858,7 +910,9 @@ def main(argv: Optional[list] = None) -> int:
             out_dir = _resolve_out_dir(DEFAULT_OUT_ROOT, target, None)
             print(f"[conversion-qa] processing {target} ...")
             try:
-                result = process_target(target, expectations_path, out_dir, tools, args.render)
+                result = process_target(
+                    target, expectations_path, out_dir, tools, args.render, require_ocr=args.require_ocr,
+                )
             except Exception as exc:  # noqa: BLE001 - 1 target の例外でバッチ全体を止めない
                 print(f"[conversion-qa] ERROR processing {target}: {exc}", file=sys.stderr)
                 result = error_result(target, expectations_path, out_dir, exc)
@@ -876,6 +930,7 @@ def main(argv: Optional[list] = None) -> int:
                 out_dir,
                 tools,
                 args.render,
+                require_ocr=args.require_ocr,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"[conversion-qa] ERROR processing {GENERATED_XLSX}: {exc}", file=sys.stderr)
@@ -904,11 +959,6 @@ def main(argv: Optional[list] = None) -> int:
         )
         return 1 if failed or coverage_failed else 0
 
-    target = Path(args.file).resolve()
-    if not target.is_file():
-        print(f"[conversion-qa] file not found: {target}", file=sys.stderr)
-        return 2
-
     if args.expectations:
         expectations_path = Path(args.expectations).resolve()
         if not expectations_path.is_file():
@@ -920,7 +970,9 @@ def main(argv: Optional[list] = None) -> int:
 
     out_dir = _resolve_out_dir(DEFAULT_OUT_ROOT, target, args.out)
     try:
-        result = process_target(target, expectations_path, out_dir, tools, args.render)
+        result = process_target(
+            target, expectations_path, out_dir, tools, args.render, require_ocr=args.require_ocr,
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"[conversion-qa] ERROR processing {target}: {exc}", file=sys.stderr)
         result = error_result(target, expectations_path, out_dir, exc)

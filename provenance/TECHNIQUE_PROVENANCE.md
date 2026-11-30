@@ -8,11 +8,8 @@ When a reference implementation is evaluated or code is incorporated, record
 the project, source URL, pinned commit, license, adopted technique, and local
 changes here before merging it.
 
-Adobe-Japan1-UCS2 (Supplement 7, version 10.002) mapping data is incorporated
-from adobe-type-tools/mapping-resources-pdf, revision
+The retired managed PDF reader used Adobe-Japan1-UCS2 (Supplement 7, version 10.002)
+from adobe-type-tools/mapping-resources-pdf at revision
 `2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5` (BSD-3-Clause).
-`tools/generate-pdf-japan1.py` verifies its SHA-256 and generates compressed
-C# data. Identity-H/V Adobe-Japan1 fonts without ToUnicode use this standard
-CID-to-Unicode map. Custom CMaps and font programs are not incorporated.
-The full data copyright, conditions and disclaimer are retained in
-`THIRD-PARTY-NOTICES.txt`; `licenses/allowlist.json` records the source and hash.
+The historical release tags retain the generator and the data hash.
+`THIRD-PARTY-NOTICES.txt` retains the copyright, conditions and disclaimer.

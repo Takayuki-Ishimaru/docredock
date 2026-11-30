@@ -2,6 +2,15 @@
 
 Notable user-facing changes to DocRedock are summarized here. GitHub Releases is the canonical source for downloadable artifacts, checksums, signing status, and release notes.
 
+## [0.5.0]
+
+- Switched the desktop app, CLI, and MCP server to Rust distributions.
+- Improved export of saved Office charts, grouped PowerPoint labels, and supported Excel and PowerPoint sequences.
+- Improved handling of visible PDF text and kept review warnings for supported hidden content.
+
+- [English release notes](release-docs/RELEASE_NOTES_v0.5.0.en.md)
+- [日本語リリースノート](release-docs/RELEASE_NOTES_v0.5.0.md)
+
 ## [0.4.1]
 
 - Improved source layout, drawing appearance, cached charts and print settings in Readable HTML for Office documents.

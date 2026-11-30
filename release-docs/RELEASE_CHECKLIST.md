@@ -74,8 +74,8 @@
 
 - [ ] `ReadableMarkdownTests` / `DocRedockMarkdownTests` の文字列レベルのエスケープテストが成功する
 - [ ] 構文解析ベースの `MarkdownLiteralSyntaxGateTests.Gate1`〜`Gate5` が成功する（意図しないリンク・画像・リンク参照定義を生成しないこと、表示テキストと順序が保たれること、DRMD往復編集で差分が出ないことを検証する）
-- [ ] 実ファイル（DOCX／XLSX／PPTX）のend-to-endテストとGUI/CLI一致テスト（`MarkdownLiteralSyntaxEndToEndTests`）が成功する
-- [ ] 生成構文の回帰テスト（`MarkdownGeneratedSyntaxRegressionTests`）が成功し、実際のハイパーリンク・画像・太字／斜体・リスト・Mermaid・OCR詳細が引き続き機能することを確認した
+- [ ] 実ファイル（DOCX／XLSX／PPTX）のend-to-endテストとGUI/CLI一致テストが成功する
+- [ ] 生成構文の回帰テストが成功し、実際のハイパーリンク・画像・太字／斜体・リスト・Mermaid・OCR詳細が引き続き機能することを確認した
 - [ ] `tools/release-smoke-test.py` の `exercise_literal_markdown_syntax` と `exercise_output_collision_guard` が対象6 RIDすべての配布バイナリで成功し、結果をリリース証跡に記録した
 - [ ] 「通常の文字列は文字列のまま、実際の機能は機能のまま」という原則と、GUIとCLIで出力が一致することを明記した
 
@@ -83,20 +83,20 @@
 
 ローカル検証結果は恒久的な公開条件ではありません。clean clone、全RID、署名／notarization、構造化visual evidenceの各ゲートを、対象releaseごとに記録してください。
 
-クリーン clone と固定 SDK で次を実行します。
+クリーン clone と対象の Rust ツールチェーンで次を実行します。
 
 ```sh
-dotnet restore DocRedock.sln --locked-mode
-dotnet build DocRedock.sln --configuration Release --no-restore
-dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj --configuration Release --no-build --no-restore
-dotnet test tests/DocRedock.Gui.HeadlessTests/DocRedock.Gui.HeadlessTests.csproj --configuration Release --no-build --no-restore
-dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Release -- --root . --output artifacts
+cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Native/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Worker/Cargo.toml
+cargo run --locked --release --manifest-path tools/LicenseAudit/Cargo.toml -- --root . --cargo-distribution --output artifacts
 ```
 
-- [ ] restore が lock file を変更せず成功した
+- [ ] Cargo がロックファイルに従ってビルドした
 - [ ] Release build が警告 0、エラー 0 で成功した
 - [ ] 全テストが成功し、skip の理由をレビューした
-- [ ] CI は Linux に加えて Windows・macOS でも本体テストと GUI ヘッドレステストを実行し、原本保護（大文字小文字のみの違い、Windows junction、8.3 短縮名、macOS firmlink、ハードリンク、シンボリックリンクの連鎖、Unicode NFC/NFD 正規化）の行列がそこで検証されている（`OutputCollisionGuardPlatformTests`）
+- [ ] CI は Linux に加えて Windows・macOS でも本体テストと GUI ヘッドレステストを実行し、原本保護（大文字小文字のみの違い、Windows junction、8.3 短縮名、macOS firmlink、ハードリンク、シンボリックリンクの連鎖、Unicode NFC/NFD 正規化）の行列がそこで検証されている
 - [ ] 公開 CI に conversion-qa を残す場合、合成 fixture だけで成功した
 - [ ] LicenseAudit が成功し、SBOM を生成した
 - [ ] 同一入力・同一設定で再実行し、期待する出力と診断が決定的である
@@ -106,7 +106,7 @@ dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Rele
 
 - [ ] win-x64、win-arm64、osx-x64、osx-arm64、linux-x64、linux-arm64 を publish した
 - [ ] 各成果物を対象 OS/CPU の実機または信頼できる CI runner で展開し、CLI と GUI バイナリを検証した
-- [ ] headless CI ではパッケージ前にAvalonia headlessでMainWindowを構築し、Windows GUIのPE形式・CPU、macOS GUIのMach-O形式・CPU・実行権限を検証し、LinuxではXvfb上で実配布GUI子プロセスの生存を確認した
+- [ ] headless CI ではパッケージ前に Rust デスクトップのテストを実行し、Windows GUIのPE形式・CPU、macOS GUIのMach-O形式・CPU・実行権限を検証し、LinuxではXvfb上で実配布GUI子プロセスの生存を確認した
 - [ ] 対象releaseのCLIバージョン、visible／complete／sanitized、実験機能gate、DOCX／XLSX／PPTX／PDF readable export、F0 SHA比較、F1編集、pack/unpack、改ざん拒否、Markdownリテラル文字列の保全、ハードリンク出力の衝突拒否を確認した
 - [ ] 展開後の実バイナリでDOCX／XLSX／PPTX／PDF visual-semantics smokeを実行し、結果をリリース証跡に記録した
 - [ ] GUIのPDF入力が既定利用可能であること、CLIのPDF変換には--allow-pdfまたはDOCREDOCK_ENABLE_EXPERIMENTAL=1、復元／生成にはDOCREDOCK_ENABLE_EXPERIMENTAL=1が必要なことをREADMEとリリース証跡に記録した

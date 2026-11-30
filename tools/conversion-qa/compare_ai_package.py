@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QA: full Markdown vs AI-package search+read on the 240-row Excel case.
 
-Usage: compare_ai_package.py <evaluation.zip> -- dotnet .../DocRedock.Cli.dll mcp
+Usage: compare_ai_package.py <evaluation.zip> -- /path/to/docredock-rust mcp
 Reads only ZIP entry evaluation/office/fixtures/office-large.xlsx (no extraction, nothing run).
 Token counts measure evidence retention / context cost, not downstream LLM scoring.
 No external LLM, no upload. tiktoken o200k_base is optional.

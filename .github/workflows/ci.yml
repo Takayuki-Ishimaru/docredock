@@ -13,6 +13,12 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/artifacts/rust-ci/target
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
   history-secrets:
     uses: ./.github/workflows/history-secrets.yml
@@ -21,25 +27,35 @@ jobs:
     name: build-test-license (ubuntu-latest)
     needs: history-secrets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Verify public release documents
+      - name: Derive the release document version
+        id: version
+        shell: bash
         run: |
-          python3 tools/check-release-documents.py --root . --tag v0.4.1
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("src/DocRedock.App/Cargo.toml", "rb"))["package"]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Verify public release documents
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 tools/check-release-documents.py --root . --tag "v$PACKAGE_VERSION"
           python3 -m unittest discover -s tools -p test_release_documents.py
           python3 -m unittest discover -s tools -p test_distribution_privacy.py
-      - name: Set up .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Install PDF test font and Japanese/English OCR dependencies
+      - name: Install the native Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Install desktop build libraries, PDF test font, and Japanese/English OCR dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-venv fonts-ipafont-gothic tesseract-ocr tesseract-ocr-jpn tesseract-ocr-eng
+          sudo apt-get install -y python3-venv libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libxcursor1 libxi6 xvfb fonts-ipafont-gothic tesseract-ocr tesseract-ocr-jpn tesseract-ocr-eng
           tesseract --list-langs | grep -Fx jpn
           tesseract --list-langs | grep -Fx eng
       - name: Lint Python tools and fixture generators
@@ -47,20 +63,34 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/docredock-ruff"
           "$RUNNER_TEMP/docredock-ruff/bin/python" -m pip install --disable-pip-version-check ruff==0.17.0
           "$RUNNER_TEMP/docredock-ruff/bin/python" -m ruff check --select F,E9 docs/examples/ai_package_reader.py tools tests/DocRedock.Tests/Fixtures
-      - name: Restore locked dependencies
-        run: dotnet restore DocRedock.sln --locked-mode
-      - name: Build
-        run: dotnet build DocRedock.sln --configuration Release --no-restore
-      - name: Test
-        run: dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Verify the Rust crates (locked)
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Native/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Worker/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+      - name: Build the release Rust CLI
+        shell: bash
+        run: cargo build --locked --release --manifest-path src/DocRedock.App/Cargo.toml --features release-cli
       # Readable conversion regression guard: fixtures are synthetic and checked
-      # into the public test suite. OCR dependencies are installed above.
+      # into the public test suite. OCR dependencies are installed above. The CLI is
+      # the freshly built release binary, as proven by rust-distribution.yml.
       - name: Run conversion QA
-        run: python3 tools/conversion-qa/run.py --all
+        env:
+          DOCREDOCK_ENABLE_EXPERIMENTAL: "1"
+        run: |
+          if ! python3 tools/conversion-qa/run.py --all --cli "$CARGO_TARGET_DIR/release/docredock-rust" --require-ocr \
+            >"$RUNNER_TEMP/conversion-qa.log" 2>&1; then
+            echo "::error::Source conversion verification failed."
+            exit 1
+          fi
       - name: Verify v0.2.3 quality-gate contracts
         run: python3 -m unittest tools/test_v023_quality_score.py
       - name: Verify corpus regression timeout and restore accounting
         run: python3 -m unittest tools/test_corpus_regression.py
+      - name: Verify conversion QA CLI resolution
+        run: python3 -m unittest tools/test_conversion_qa_cli.py
       - name: Verify visual semantics fixtures and assertions
         run: python3 -m unittest discover -s tools -p test_visual_semantics_assertions.py
       - name: Verify redistributable regression fixtures
@@ -71,18 +101,27 @@ jobs:
       - name: Verify the AI package reader example against every manifest schema
         run: python3 -m unittest discover -s tools -p 'test_ai_package_reader_*.py'
       - name: Run v0.2.3 source semantic suite
-        run: python3 tools/v023_semantic_quality.py --source-cli src/DocRedock.Cli/bin/Release/net10.0/DocRedock.Cli --output artifacts/SOURCE-PDF-SEMANTICS-EVIDENCE.json
-      - name: Verify licenses and generate SBOM
-        run: dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Release -- --root . --output artifacts
+        env:
+          DOCREDOCK_ENABLE_EXPERIMENTAL: "1"
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! python3 tools/v023_semantic_quality.py --source-cli "$CARGO_TARGET_DIR/release/docredock-rust" \
+            --expected-version "$PACKAGE_VERSION" --expected-commit "$GITHUB_SHA" --expected-runtime rust \
+            --output "$RUNNER_TEMP/source-pdf-semantics.json" >"$RUNNER_TEMP/source-pdf-semantics.log" 2>&1; then
+            echo "::error::Source PDF semantic verification failed."
+            exit 1
+          fi
+      - name: Verify source license metadata and generate SBOM
+        run: cargo run --locked --release --manifest-path tools/LicenseAudit/Cargo.toml -- --root . --output artifacts
 
   # Linux (above) already covers conversion QA, quality gates, and license audit -- all of which
-  # need apt-installed Tesseract/IPA-font dependencies this job does not install. This job is
-  # narrower: prove the unit and headless GUI suites build and pass natively on Windows and macOS,
-  # since most of the "never overwrite the original" guard's platform-specific behavior (junctions,
-  # 8.3 short names, case sensitivity, firmlinks, hard links, symlinks, Unicode normalization) can
-  # only be exercised on the OS it belongs to -- see OutputCollisionGuardPlatformTests and
-  # FileIdentityTests. Every test that depends on apt-only tooling (Tesseract, IPA fonts) already
-  # self-skips off Linux or is mocked, so no extra dependency installation is needed here.
+  # need apt-installed Tesseract/IPA-font and desktop-library dependencies this job does not
+  # install. This job is narrower: prove the Rust core and the desktop GUI suite build and pass
+  # natively on Windows and macOS, since most of the "never overwrite the original" guard's
+  # platform-specific behavior (junctions, 8.3 short names, case sensitivity, firmlinks, hard
+  # links, symlinks, Unicode normalization) can only be exercised on the OS it belongs to.
+  # Every test that depends on apt-only tooling (Tesseract, IPA fonts) already self-skips off
+  # Linux or is mocked, so no extra dependency installation is needed here.
   build-test-cross-platform:
     name: build-test-cross-platform (${{ matrix.os }})
     needs: history-secrets
@@ -91,32 +130,25 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Set up .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Restore locked dependencies
-        run: dotnet restore DocRedock.sln --locked-mode
-      - name: Build
-        run: dotnet build DocRedock.sln --configuration Release --no-restore
-      - name: Test
-        run: dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj --configuration Release --no-build
-      - name: Test GUI (headless)
-        run: dotnet test tests/DocRedock.Gui.HeadlessTests/DocRedock.Gui.HeadlessTests.csproj --configuration Release --no-build
-      # Smoke-tests that windows-ocr.ps1 actually executes under Windows PowerShell 5.1 (the engine
-      # WindowsOcrEngine/CapabilityReporter invoke it with), not that a language pack is installed --
-      # hosted runners typically ship only en-US, so an empty or partial result is expected and must
-      # not fail the build. continue-on-error is the safety net for the one thing worth catching here
-      # (the script failing to execute at all, e.g. a missing WinRT projection), which -ListLanguages
-      # itself does not treat as fatal (see windows-ocr.ps1: it returns "[]" and exits 0).
-      - name: Windows OCR script smoke (list installed language packs)
-        if: matrix.os == 'windows-latest'
-        shell: cmd
-        continue-on-error: true
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File "src\DocRedock.Ocr.Tesseract\windows-ocr.ps1" -ListLanguages
+      - name: Install the native Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Verify the Rust crates (locked)
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Native/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Worker/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+      - name: Build the release Rust CLI
+        shell: bash
+        run: cargo build --locked --release --manifest-path src/DocRedock.App/Cargo.toml --features release-cli

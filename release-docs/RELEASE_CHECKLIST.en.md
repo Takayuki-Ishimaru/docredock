@@ -73,9 +73,9 @@ Desktop GUI PDF input is available by default. CLI PDF export is enabled with `-
 All of the following are mandatory gates; none may be skipped. Passing the string-level tests alone is not sufficient evidence -- the parser-based gates and the real-file end-to-end tests must pass as well.
 
 - [ ] String-level escape tests in `ReadableMarkdownTests` / `DocRedockMarkdownTests` pass
-- [ ] The parser-based `MarkdownLiteralSyntaxGateTests.Gate1`-`Gate5` pass (no unintended link, image, or link reference definition; displayed text and order preserved; DRMD round trip unchanged)
-- [ ] Real-file DOCX/XLSX/PPTX end-to-end tests and the GUI/CLI parity test (`MarkdownLiteralSyntaxEndToEndTests`) pass
-- [ ] The generated-syntax regression tests (`MarkdownGeneratedSyntaxRegressionTests`) pass, confirming real hyperlinks, images, bold/italic, lists, Mermaid, and OCR details keep working
+- [ ] Rust Markdown literal-syntax checks pass (no unintended link, image, or link reference definition; displayed text and order preserved; DRMD round trip unchanged)
+- [ ] Real-file DOCX/XLSX/PPTX end-to-end tests and the GUI/CLI parity test pass
+- [ ] The generated-syntax regression tests pass, confirming real hyperlinks, images, bold/italic, lists, Mermaid, and OCR details keep working
 - [ ] `tools/release-smoke-test.py`'s `exercise_literal_markdown_syntax` and `exercise_output_collision_guard` pass against all six RIDs' packaged binaries, with results recorded in release evidence
 - [ ] Record the rule "ordinary text stays text, real features stay features," and that output is identical between GUI and CLI
 
@@ -83,20 +83,20 @@ All of the following are mandatory gates; none may be skipped. Passing the strin
 
 Local verification is not a permanent publication condition. Record clean-clone, all-RID, signing/notarization, and structured visual-evidence gates for each target release.
 
-Run the following from a clean clone with the pinned SDK:
+Run the following from a clean clone with the target Rust toolchain.
 
 ```sh
-dotnet restore DocRedock.sln --locked-mode
-dotnet build DocRedock.sln --configuration Release --no-restore
-dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj --configuration Release --no-build --no-restore
-dotnet test tests/DocRedock.Gui.HeadlessTests/DocRedock.Gui.HeadlessTests.csproj --configuration Release --no-build --no-restore
-dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Release -- --root . --output artifacts
+cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Native/Cargo.toml
+cargo test --locked --manifest-path src/DocRedock.Worker/Cargo.toml
+cargo run --locked --release --manifest-path tools/LicenseAudit/Cargo.toml -- --root . --cargo-distribution --output artifacts
 ```
 
-- [ ] Restore succeeds without changing a lock file
+- [ ] Locked Cargo builds succeed with the original lockfiles
 - [ ] Release build succeeds with zero warnings and zero errors
 - [ ] Every test succeeds and every skip reason has been reviewed
-- [ ] CI runs the unit and headless GUI suites on Windows and macOS in addition to Linux, and the original-file protection matrix (case-only difference, Windows junction, 8.3 short name, macOS firmlink, hard link, symlink chain, Unicode NFC/NFD normalization) is verified there (`OutputCollisionGuardPlatformTests`)
+- [ ] CI runs the unit and headless GUI suites on Windows and macOS in addition to Linux, and the original-file protection matrix (case-only difference, Windows junction, 8.3 short name, macOS firmlink, hard link, symlink chain, Unicode NFC/NFD normalization) is verified there
 - [ ] If conversion-qa remains in public CI, it succeeds using only synthetic fixtures
 - [ ] LicenseAudit succeeds and emits the SBOM
 - [ ] A repeated run with identical inputs and configuration produces deterministic expected output and diagnostics
@@ -106,7 +106,7 @@ dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Rele
 
 - [ ] Publish win-x64, win-arm64, osx-x64, osx-arm64, linux-x64, and linux-arm64
 - [ ] Extract each artifact on its target OS/CPU or a trusted equivalent CI runner, then verify the CLI and GUI binary
-- [ ] On headless CI, construct MainWindow with Avalonia headless before packaging; verify PE/CPU for Windows, Mach-O/CPU/executable permission for macOS, and require the actual packaged GUI child process to stay alive under Xvfb for Linux
+- [ ] On headless CI, run the Rust desktop tests before packaging; verify PE/CPU for Windows, Mach-O/CPU/executable permission for macOS, and require the actual packaged GUI child process to stay alive under Xvfb for Linux
 - [ ] Exercise the target-release CLI version, visible/complete/sanitized policies, experimental gate, DOCX/XLSX/PPTX/PDF readable export, F0 SHA comparison, F1 editing, pack/unpack, tamper rejection, literal-text integrity, and hard-link output-collision rejection
 - [ ] Run DOCX/XLSX/PPTX/PDF visual-semantics smoke against each extracted distribution and record the result in release evidence
 - [ ] Record in the README and release evidence that GUI PDF input is available by default while CLI PDF export requires --allow-pdf or DOCREDOCK_ENABLE_EXPERIMENTAL=1, while restore/render requires DOCREDOCK_ENABLE_EXPERIMENTAL=1

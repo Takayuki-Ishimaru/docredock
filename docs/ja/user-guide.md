@@ -2,13 +2,13 @@
 
 日本語 | [English](../en/user-guide.md)
 
-このガイドは、v0.4.1 Public BetaのデスクトップGUIで、DOCX／XLSX／PPTX／PDFを**閲覧用Markdown**、**閲覧用HTML**、**AI向けパッケージ**にローカルで変換する方法を説明します。
+このガイドは、v0.5.0 Public BetaのデスクトップGUIで、DOCX／XLSX／PPTX／PDFを**閲覧用Markdown**、**閲覧用HTML**、**AI向けパッケージ**にローカルで変換する方法を説明します。
 
 [目的別クイックガイド](quick-tasks.md)
 
 ## 1. 入手する
 
-OSとCPUに合う配布物を選び、公開されたSHA-256を確認します。展開したアプリは別途.NET SDKを入れずに起動できます。[ダウンロードと起動の案内](../../release-docs/RELEASE_NOTES_v0.4.1.md#ダウンロードと更新)
+OSとCPUに合う配布物を選び、公開されたSHA-256を確認します。展開して DocRedock を起動します。.NET や Node.js の追加インストールは不要です。[ダウンロードと起動の案内](../../release-docs/RELEASE_NOTES_v0.5.0.md#ダウンロードと更新)
 
 ## 2. 変換する
 
@@ -92,7 +92,7 @@ HTMLの検索・表操作はローカルで働き、元の値を変えず、印�
 
 ## AI向けパッケージ
 
-v0.4.1では、**AI向けパッケージ**を利用できます。GUIで「AI向けパッケージ」を選び、出力形式をフォルダーまたはZIPに設定します。対象内容、OCR、図の設定は閲覧用Markdownと共通です。書き出した内容と`review.md`を確認してからAIに渡してください。変換はローカルで完結し、パッケージの生成でファイルがアップロードされることはありません。
+**AI向けパッケージ**を書き出すには、GUIで「AI向けパッケージ」を選び、出力形式をフォルダーまたはZIPに設定します。対象内容、OCR、図の設定は閲覧用Markdownと共通です。書き出した内容と`review.md`を確認してからAIに渡してください。変換はローカルで完結し、パッケージの生成でファイルがアップロードされることはありません。
 
 ```sh
 docredock export input.docx --ai-package dir --content-policy visible --ocr off

@@ -6,12 +6,17 @@ Versioned release notes and version-independent publication procedures. The user
 
 ## Latest release
 
+### v0.5.0 Public Beta
+
+- [v0.5.0 release notes](RELEASE_NOTES_v0.5.0.en.md)
+- Switched the desktop app, CLI, and MCP server to Rust and improved Office diagram and PDF text conversion.
+
+## Published releases
+
 ### v0.4.1 Public Beta
 
 - [v0.4.1 release notes](RELEASE_NOTES_v0.4.1.en.md)
 - Improved Office layouts in HTML, added Excel review folders, and updated AI source inspection.
-
-## Published releases
 
 ### v0.4.0 Public Beta
 

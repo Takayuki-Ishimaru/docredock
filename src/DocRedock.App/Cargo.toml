@@ -1,0 +1,36 @@
+[package]
+name = "docredock-rust"
+version = "0.5.0"
+edition = "2021"
+rust-version = "1.92"
+publish = false
+
+[features]
+release-cli = []
+
+[dependencies]
+base64 = "0.22"
+harfrust = "=0.15.0"
+hayro = "=0.9.0"
+hayro-font = "=0.5.0"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+jiff = { version = "=0.2.37", default-features = false, features = ["std", "tzdb-bundle-always"] }
+lopdf = { version = "=0.47.0", default-features = false }
+ocrs-cjk = { version = "=0.1.0", default-features = false, features = ["onnx", "rten"] }
+pulldown-cmark = { version = "=0.13.4", default-features = false, features = ["html"] }
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+roxmltree = "=0.21.1"
+rten = { version = "=0.24.0", default-features = false, features = ["onnx_format", "rten_format"] }
+same-file = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["arbitrary_precision", "raw_value"] }
+sha2 = "0.11"
+tempfile = "3"
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
+unicode-bidi = "=0.3.18"
+unicode-linebreak = "=0.1.5"
+unicode-script = "=0.5.9"
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"

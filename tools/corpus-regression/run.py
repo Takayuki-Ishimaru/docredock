@@ -5,10 +5,8 @@
 ファイル単位・集計単位で content retention rate / warning rate / conversion failure
 rate を測定し、過去の report.json (--baseline) と突き合わせて回帰を検出するハーネス。
 
-DocRedock.Cli には export/restore の JSON レポートが無いため (--verbose はテキストの
-詳細行を増やすだけ)、標準出力のテキスト行 ("WARNING <code>: <message>" 等) を解析する。
-`tools/conversion-qa/run.py` の道具立て (dotnet run フォールバック、タイムアウト付き
-subprocess 実行、report.json/report.md の 2 本立て) を踏襲する。
+Rust CLI を最初に一度解決し、タイムアウト付きで起動する。変換結果を
+report.json と report.md に記録する。
 
 標準ライブラリのみで動作する。python-docx / python-pptx / openpyxl / pypdf が無い
 環境では、該当フォーマットの content retention だけを null にして警告し、それ以外の
@@ -23,7 +21,6 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -35,7 +32,11 @@ from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CLI_BINARY = REPO_ROOT / "src" / "DocRedock.Cli" / "bin" / "Release" / "net10.0" / "DocRedock.Cli"
+TOOLS_ROOT = Path(__file__).resolve().parents[1]
+if str(TOOLS_ROOT) not in sys.path:
+    sys.path.insert(0, str(TOOLS_ROOT))
+from rust_cli import CliResolutionError, resolve_cli as resolve_rust_cli
+
 DEFAULT_OUT_ROOT = REPO_ROOT / "artifacts" / "corpus-regression"
 SUPPORTED_SUFFIXES = {".docx", ".xlsx", ".pptx", ".pdf"}
 SCHEMA_VERSION = "1"
@@ -43,10 +44,6 @@ SCHEMA_VERSION = "1"
 DEFAULT_TIMEOUT_SEC = 300
 DEFAULT_TOLERANCE_PCT_POINTS = 1.0
 STDOUT_TAIL_CHARS = 2000
-
-
-class CliResolutionError(RuntimeError):
-    pass
 
 
 class ExtractorUnavailable(Exception):
@@ -287,62 +284,9 @@ EXTRACTORS = {
 # CLI discovery and invocation.
 # --------------------------------------------------------------------------
 
-def _is_executable(path: Path) -> bool:
-    return path.is_file() and os.access(path, os.X_OK)
-
-
-def resolve_cli(cli_arg: Optional[str]) -> tuple:
-    """Returns (command_prefix, kind); kind is "binary" or "dotnet-run"."""
-    if cli_arg:
-        candidate = Path(cli_arg).expanduser()
-        if _is_executable(candidate):
-            return [str(candidate)], "binary"
-        if cli_arg.strip().lower() in ("dotnet", "dotnet-run"):
-            dotnet = shutil.which("dotnet") or str(REPO_ROOT / ".tmp" / "dotnet" / "dotnet")
-            if not (shutil.which("dotnet") or _is_executable(Path(dotnet))):
-                raise CliResolutionError("--cli dotnet was requested but 'dotnet' was not found on PATH.")
-            return [dotnet, "run", "--project", "src/DocRedock.Cli", "-c", "Release", "--"], "dotnet-run"
-        raise CliResolutionError(f"--cli {cli_arg!r} is not an executable file, and is not 'dotnet'.")
-
-    if _is_executable(DEFAULT_CLI_BINARY):
-        return [str(DEFAULT_CLI_BINARY)], "binary"
-
-    dotnet = shutil.which("dotnet")
-    if dotnet is None:
-        fallback = REPO_ROOT / ".tmp" / "dotnet" / "dotnet"
-        if _is_executable(fallback):
-            dotnet = str(fallback)
-    if dotnet is None:
-        raise CliResolutionError(
-            f"Release binary not found at {DEFAULT_CLI_BINARY}, and 'dotnet' is not on PATH; "
-            "build the CLI or pass --cli explicitly."
-        )
-    return [dotnet, "run", "--project", "src/DocRedock.Cli", "-c", "Release", "--"], "dotnet-run"
-
-
-def build_once(prefix: list, kind: str) -> tuple:
-    """Turns a `dotnet run` prefix into one build plus direct execution of the built DLL.
-
-    `dotnet run` evaluates and up-to-date-checks the whole project graph on every call and leaves
-    MSBuild worker nodes resident; per corpus file - and in parallel under --jobs - that dominated
-    this harness's memory and time. The build disables node reuse and the compiler server so it
-    leaves nothing running. If it fails, the original `dotnet run` prefix is kept."""
-    if kind != "dotnet-run":
-        return prefix, kind
-    dotnet = prefix[0]
-    try:
-        build = subprocess.run(
-            [dotnet, "build", "src/DocRedock.Cli", "-c", "Release", "--nologo", "-v", "q",
-             "-m:4", "-nodeReuse:false", "-p:UseSharedCompilation=false"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=900,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return prefix, kind
-    built = sorted((REPO_ROOT / "src" / "DocRedock.Cli" / "bin" / "Release").glob("*/DocRedock.Cli.dll"),
-                   key=lambda path: path.stat().st_mtime, reverse=True)
-    if build.returncode != 0 or not built:
-        return prefix, kind
-    return [dotnet, str(built[0])], "dotnet-built-once"
+def resolve_cli(cli_arg: Optional[str]) -> tuple[list[str], str]:
+    path = resolve_rust_cli(cli_arg, repo_root=REPO_ROOT)
+    return [str(path)], "binary" if cli_arg is not None else "rust-built-once"
 
 
 # Descendants can retain pipes after the CLI exits. Bound the final drain too.
@@ -390,7 +334,7 @@ def run_cli(cmd: list, timeout: int) -> dict:
     # caller's ambient environment.
     environment["DOCREDOCK_ENABLE_EXPERIMENTAL"] = "1"
     popen_kwargs: dict = dict(cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, env=environment)
+                              encoding="utf-8", errors="replace", env=environment)
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True
     try:
@@ -477,6 +421,26 @@ def parse_diagnostics(text: str) -> list:
     return diagnostics
 
 
+def export_diagnostics(stdout: str) -> list:
+    try:
+        report = json.loads(stdout)
+    except json.JSONDecodeError:
+        return parse_diagnostics(stdout)
+    if not isinstance(report, dict) or report.get("schema") != "docredock.export.v2":
+        return parse_diagnostics(stdout)
+    results = report.get("results")
+    if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict):
+        return []
+    diagnostics = results[0].get("diagnostics")
+    if not isinstance(diagnostics, list):
+        return []
+    return [
+        {"severity": row["severity"].upper(), "code": row["code"], "message": row.get("message", "")}
+        for row in diagnostics if isinstance(row, dict)
+        and isinstance(row.get("severity"), str) and isinstance(row.get("code"), str)
+    ]
+
+
 def parse_visual_summary(stdout: str) -> Optional[dict]:
     match = _VISUAL_SUMMARY_RE.search(stdout)
     if not match:
@@ -486,17 +450,25 @@ def parse_visual_summary(stdout: str) -> Optional[dict]:
 
 def export_file(cli_prefix: list, source: Path, profile: str, output: Path, ocr_mode: str, timeout: int) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
+    pdf = source.suffix.lower() == ".pdf"
+    if profile == "roundtrip":
+        ocr_mode = "off"
+    elif ocr_mode == "on" and not pdf:
+        ocr_mode = "auto"
     args = ["export", str(source), "--profile", profile, "--output", str(output),
-            "--force", "--quiet", "--ocr", ocr_mode]
+            "--force", "--quiet", "--json", "--ocr", ocr_mode]
+    if pdf:
+        args.append("--allow-pdf")
     if profile == "roundtrip":
         args += ["--sidecar", "dir"]
     result = run_cli(cli_prefix + args, timeout=timeout)
     result["status"] = classify_status(result["returncode"], result["timed_out"])
-    result["diagnostics"] = parse_diagnostics(result["stdout"])
+    result["diagnostics"] = export_diagnostics(result["stdout"])
     result["warning_codes"] = sorted({item["code"] for item in result["diagnostics"] if item["severity"] == "WARNING"})
     visual_summary = parse_visual_summary(result["stdout"])
     if visual_summary is not None:
         result["visual_summary"] = visual_summary
+    result["ocr_mode"] = ocr_mode
     result["output_exists"] = output.is_file()
     return result
 
@@ -531,7 +503,7 @@ def discover_corpus_files(root: Path) -> list:
             candidate = Path(dirpath) / name
             if candidate.suffix.lower() in SUPPORTED_SUFFIXES:
                 results.append(candidate)
-    results.sort(key=lambda item: str(item.relative_to(root)).lower())
+    results.sort(key=lambda item: item.relative_to(root).as_posix().lower())
     return results
 
 
@@ -549,7 +521,7 @@ def _slim_profile_result(result: dict, redact: bool) -> dict:
         "warning_codes": result.get("warning_codes", []),
         "output_exists": result.get("output_exists"),
     }
-    for optional_key in ("visual_summary", "content", "restore"):
+    for optional_key in ("visual_summary", "content", "restore", "ocr_mode"):
         if optional_key in result:
             slim[optional_key] = result[optional_key]
     if not redact:
@@ -1001,9 +973,12 @@ def parse_args(argv: Optional[list] = None) -> argparse.Namespace:
     )
     parser.add_argument("--corpus", required=True, help="ファイルを再帰的に探索するディレクトリ (docx/xlsx/pptx/pdf)")
     parser.add_argument("--out", help="出力先ディレクトリ (既定: artifacts/corpus-regression/<timestamp>/)")
-    parser.add_argument("--cli", help="DocRedock.Cli のパス、または 'dotnet' (dotnet run にフォールバック)")
+    parser.add_argument("--cli", help="ビルド済み Rust CLI のパス (省略時は Cargo でビルド)")
     parser.add_argument("--profiles", default="readable,roundtrip", help="カンマ区切り: readable,roundtrip (既定: 両方)")
-    parser.add_argument("--ocr", choices=("on", "off"), default="off", help="export --ocr に渡す値 (既定: off)")
+    parser.add_argument(
+        "--ocr", choices=("on", "off"), default="off",
+        help="on は読みやすい出力で PDF の OCR を実行し、Office 画像には自動 OCR を使う",
+    )
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SEC, help="1 変換あたりのタイムアウト秒 (既定: 300)")
     parser.add_argument("--limit", type=int, default=None, help="処理するファイル数の上限")
     parser.add_argument("--baseline", help="比較対象の過去の report.json")
@@ -1069,7 +1044,6 @@ def main(argv: Optional[list] = None) -> int:
     except CliResolutionError as exc:
         print(f"[corpus-regression] {exc}", file=sys.stderr)
         return 2
-    cli_prefix, cli_kind = build_once(cli_prefix, cli_kind)
 
     probe = run_cli(cli_prefix + ["--version"], timeout=30)
     if probe["returncode"] != 0:

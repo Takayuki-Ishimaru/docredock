@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,23 @@ class PackagedMarkdownLinkTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "escapes package root|file URI"):
                     release_smoke.verify_local_markdown_links(root)
 
+    def test_linux_gui_pid_uses_status_and_confirms_wrapper_ancestry(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for pid, parent in ((3, 1), (58, 3), (59, 3), (60, 58), (61, 1)):
+                directory = root / str(pid)
+                directory.mkdir()
+                (directory / "status").write_text(f"Name:\ttest\nPPid:\t{parent}\n", encoding="utf-8")
+            expected = "/staged/DocRedock"
+            actual = {"/proc/60/exe": expected, "/proc/61/exe": expected}
+            with patch.object(release_smoke, "Path", return_value=root), patch.object(
+                release_smoke.os.path, "realpath", side_effect=lambda path: actual.get(path, path)
+            ):
+                self.assertEqual(60, release_smoke.linux_gui_pid(3, expected))
+                self.assertIsNone(release_smoke.linux_gui_pid(59, expected))
+
 
 class QualityScoreTests(unittest.TestCase):
     def test_doctor_schema_accepts_actual_partial_capability_report_and_rejects_invalid_variants(self):
@@ -75,27 +93,56 @@ class QualityScoreTests(unittest.TestCase):
         finally:
             release_smoke.invoke = original
 
-    def test_platform_ocr_helpers_are_required_in_distribution_shape(self):
-        original_platform = release_smoke.sys.platform
-        try:
-            with tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                release_smoke.sys.platform = "win32"
-                with self.assertRaisesRegex(RuntimeError, "windows-ocr"):
+    def test_rust_distribution_requires_marker_and_rejects_retired_runtime(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            marker = root / ".docredock-runtime"
+            for contents in (None, b"dotnet\n", b"rust", b"rust\r\n"):
+                if contents is not None:
+                    marker.write_bytes(contents)
+                with self.assertRaisesRegex(RuntimeError, "invalid Rust runtime marker"):
                     release_smoke.inspect_distribution(root, require_checksum=False)
-                (root / "windows-ocr.ps1").write_text("# helper", encoding="utf-8")
-                self.assertIsNone(release_smoke.inspect_distribution(root, require_checksum=False))
-                release_smoke.sys.platform = "darwin"
-                with self.assertRaisesRegex(RuntimeError, "vision-ocr.swift beside the CLI"):
+            marker.write_bytes(b"rust\n")
+            self.assertIsNone(release_smoke.inspect_distribution(root, require_checksum=False))
+            embedded = root / "DocRedock.app" / "Contents" / "MacOS"
+            embedded.mkdir(parents=True)
+            for name in ("docredock_native.dll", "libdocredock_native.dylib", "libdocredock_native.so",
+                         "windows-ocr.ps1", "vision-ocr.swift"):
+                member = embedded / name
+                member.touch()
+                with self.assertRaisesRegex(RuntimeError, "retired runtime file"):
                     release_smoke.inspect_distribution(root, require_checksum=False)
-                (root / "vision-ocr.swift").write_text("// helper", encoding="utf-8")
-                app = root / "DocRedock.app" / "Contents" / "MacOS"; app.mkdir(parents=True)
-                with self.assertRaisesRegex(RuntimeError, "beside the GUI"):
-                    release_smoke.inspect_distribution(root, require_checksum=False)
-                (app / "vision-ocr.swift").write_text("// helper", encoding="utf-8")
-                self.assertIsNone(release_smoke.inspect_distribution(root, require_checksum=False))
-        finally:
-            release_smoke.sys.platform = original_platform
+                member.unlink()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "GNU Linux installer")
+    def test_linux_rust_installer_upgrades_an_old_managed_prefix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            package = work / "package"
+            package.mkdir()
+            tools = Path(__file__).resolve().parent
+            for name in ("install", "uninstall"):
+                shutil.copyfile(tools / f"linux-{name}.sh", package / f"{name}.sh")
+            for binary in ("DocRedock", "DocRedock.Cli"):
+                (package / binary).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            prefix = work / "install prefix"
+            install = ["sh", str(package / "install.sh"), "--prefix", str(prefix)]
+
+            refusal = subprocess.run(install, capture_output=True, timeout=15)
+            self.assertEqual(refusal.returncode, 2, refusal.stderr)
+            self.assertFalse(prefix.exists())
+            (package / ".docredock-runtime").write_bytes(b"rust\n")
+            app = prefix / "lib" / "docredock"
+            app.mkdir(parents=True)
+            (app / ".docredock-managed").write_bytes(b"DocRedock-managed-install-v1\n")
+            (app / "libdocredock_native.so").write_bytes(b"obsolete native shim")
+            subprocess.run(install, check=True, capture_output=True, timeout=15)
+            self.assertFalse((app / "libdocredock_native.so").exists())
+            self.assertEqual((app / ".docredock-runtime").read_bytes(), b"rust\n")
+            subprocess.run([str(prefix / "bin" / "docredock")], check=True, timeout=15)
+            subprocess.run(["sh", str(app / "uninstall.sh"), "--prefix", str(prefix)],
+                           check=True, capture_output=True, timeout=15)
+            self.assertFalse(app.exists())
 
     def write_report(self, root, extension, skipped=False):
         directory = root / extension[1:]
@@ -111,12 +158,55 @@ class QualityScoreTests(unittest.TestCase):
             case.update({"command": ["export"], "fixture_sha256": "b" * 64, "output_sha256": "c" * 64,
                          "exit_code": 0, "diagnostics": [], "assertions": ["contract"]})
         if not table: cases[0]["status"] = "fail"
-        document = {"rid": rid, "version": "0.4.1", "product_source_commit": "a" * 40, "status": status, "distribution_kind": "extracted-package", "package_checksum_sha256": "a" * 64,
+        document = {"rid": rid, "version": "0.3.10", "product_source_commit": "a" * 40, "status": status, "distribution_kind": "extracted-package", "package_checksum_sha256": "a" * 64,
                                     "doctor_capability_status": "passed", "pdf_semantic_cases": cases,
                                     "visual_semantics": {"determinism_failures": [], "relation_assertions": [{"status": "passed", "operation": "endpoint-gap", "expected_relations": [["START", "END", "directed", None]], "deterministic": True}]}}
         if not checksum:
             document["package_checksum_sha256"] = "tampered"
         path.write_text(json.dumps(document), encoding="utf-8")
+
+    def test_exact_package_checks_reject_wrong_duplicate_and_stale_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            record = root / "smoke.json"
+            output = root / "result.json"
+            tools = Path(__file__).resolve().parent
+            for script, mode in (("v023_quality_score.py", ["--smoke-only"]), ("v023_semantic_quality.py", [])):
+                for name, rid, commit, copies, expected in (
+                    ("valid", "linux-x64", "a" * 40, 1, 0),
+                    ("wrong", "win-x64", "a" * 40, 1, 1),
+                    ("duplicate", "linux-x64", "a" * 40, 2, 1),
+                    ("stale", "linux-x64", "b" * 40, 1, 1),
+                    ("missing", "linux-x64", "a" * 40, 0, 2),
+                ):
+                    with self.subTest(script=script, case=name):
+                        self.smoke(record, rid)
+                        document = json.loads(record.read_text(encoding="utf-8"))
+                        document.update(runtime="rust", product_source_commit=commit)
+                        record.write_text(json.dumps(document), encoding="utf-8")
+                        command = [
+                            sys.executable, str(tools / script), *mode, "--expected-rid", "linux-x64",
+                            "--expected-version", "0.3.10", "--expected-commit", "a" * 40,
+                            "--expected-runtime", "rust", "--output", str(output),
+                            *(["--smoke-evidence", str(record)] * copies),
+                        ]
+                        result = subprocess.run(command, capture_output=True, timeout=10)
+                        self.assertEqual(expected, result.returncode, result.stderr)
+
+    def test_standalone_conversion_gate_preserves_required_formats(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = Path(__file__).with_name("v023_quality_score.py")
+            output = root / "result.json"
+            command = [sys.executable, str(script), "--conversion-only", "--conversion-root", str(root),
+                       "--output", str(output)]
+            for extension in (".docx", ".xlsx"):
+                self.write_report(root, extension)
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.write_report(root, ".pptx")
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual(0, result.returncode, result.stderr)
 
     def test_complete_evidence_passes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -128,6 +218,32 @@ class QualityScoreTests(unittest.TestCase):
             result = quality.score(root, evidence)
             self.assertTrue(result["passed"])
             self.assertEqual(100, result["total"])
+
+    def test_rust_release_requires_matching_runtime_version_and_commit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for ext in (".docx", ".xlsx", ".pptx"):
+                self.write_report(root, ext)
+            evidence = []
+            identity = {"runtime": "rust", "version": "0.4.2", "product_source_commit": "b" * 40}
+            for rid in sorted(quality.REQUIRED_RIDS):
+                path = root / f"{rid}.json"
+                self.smoke(path, rid)
+                document = json.loads(path.read_text(encoding="utf-8"))
+                document.update(identity)
+                path.write_text(json.dumps(document), encoding="utf-8")
+                evidence.append(path)
+
+            expected = ("0.4.2", "b" * 40, "rust")
+            self.assertTrue(quality.score(root, evidence, *expected)["passed"])
+            for key, wrong in [("runtime", "dotnet"), ("version", "0.3.10"), ("product_source_commit", "a" * 40)]:
+                with self.subTest(key=key):
+                    document.update(identity)
+                    document[key] = wrong
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    result = quality.score(root, evidence, *expected)
+                    self.assertFalse(result["passed"])
+                    self.assertTrue(result["critical_failures"])
 
     def test_skipped_or_missing_section_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:

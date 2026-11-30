@@ -59,15 +59,25 @@ if [ ! -f "$managed_marker" ] || [ "$(cat -- "$managed_marker")" != "$managed_ma
   exit 2
 fi
 
-for launcher in "$binary_directory/docredock" "$binary_directory/docredock-gui"; do
+remove_managed_launcher() {
+  launcher=$1
+  expected_target=$2
   if [ -L "$launcher" ]; then
     target=$(readlink "$launcher")
-    case "$target" in ../lib/docredock/*) rm -f -- "$launcher" ;; *) echo "Leaving unmanaged launcher: $launcher" >&2 ;; esac
+    if [ "$target" = "$expected_target" ]; then
+      rm -f -- "$launcher"
+    else
+      echo "Leaving unmanaged launcher: $launcher" >&2
+    fi
   fi
-done
+}
+remove_managed_launcher "$binary_directory/docredock" ../lib/docredock/DocRedock.Cli
+remove_managed_launcher "$binary_directory/docredock-gui" ../lib/docredock/DocRedock
 if [ -f "$desktop" ] && grep -Fq 'X-DocRedock-Managed=true' "$desktop"; then rm -f -- "$desktop"; fi
 rm -f -- "$icon"
-for file in DocRedock DocRedock.Cli uninstall.sh LICENSE THIRD-PARTY-NOTICES.txt SECURITY.md QUICKSTART.ja.md QUICKSTART.en.md; do
+for file in DocRedock DocRedock.Cli libdocredock_native.so .docredock-runtime uninstall.sh LICENSE THIRD-PARTY-NOTICES.txt \
+  RUST-STANDARD-LIBRARY-NOTICES.html RUST-DESKTOP-FONT-NOTICES.txt RUST-DESKTOP-TLS-NOTICES.txt RUST-RENDER-NOTICES.txt \
+  SECURITY.md QUICKSTART.ja.md QUICKSTART.en.md; do
   rm -f -- "$application_directory/$file"
 done
 rm -rf -- "$application_directory/docs" "$application_directory/release-docs"

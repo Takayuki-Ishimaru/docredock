@@ -4,47 +4,45 @@ Thank you for helping improve DocRedock. This file is for contributors; end-user
 
 ## Prerequisites
 
-The required .NET SDK version is pinned in global.json. Restore dependencies in locked mode so local and CI builds use the committed lock files.
+Use the current stable Rust toolchain. The Desktop crate declares Rust 1.95 as its minimum. Pass `--locked` so local and CI builds use the committed Cargo.lock files. On Linux, install the same desktop, font and OCR packages as CI with `sudo apt-get install -y libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libxcursor1 libxi6 xvfb fonts-ipafont-gothic tesseract-ocr tesseract-ocr-jpn tesseract-ocr-eng`.
 
 ## Build and test
 
-    dotnet restore DocRedock.sln --locked-mode
-    dotnet build DocRedock.sln -c Release --no-restore
-    dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj -c Release --no-build --no-restore
-    dotnet test tests/DocRedock.Gui.HeadlessTests/DocRedock.Gui.HeadlessTests.csproj -c Release --no-build --no-restore
-    dotnet run --project tools/LicenseAudit -- --root . --output artifacts
+    cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+    cargo test --locked --manifest-path src/DocRedock.Native/Cargo.toml
+    cargo test --locked --manifest-path src/DocRedock.Worker/Cargo.toml
+    cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+    cargo build --locked --release --manifest-path src/DocRedock.App/Cargo.toml --features release-cli
+    cargo run --locked --release --manifest-path tools/LicenseAudit/Cargo.toml -- --root . --output artifacts
 
-The license audit checks locked packages against licenses/allowlist.json and writes the CycloneDX SBOM under artifacts/.
+The default license audit checks source metadata against `licenses/allowlist.json` and writes a CycloneDX SBOM under `artifacts/`. Use `--cargo-distribution` for the separate distribution dependency audit.
 
 ### Keeping local verification light
 
-Directory.Build.rsp turns off MSBuild node reuse, so builds and test runs in this repository no longer leave one worker process per core resident (about 1 GB on a 10-core machine) for the following quarter hour. Two more habits keep a verification session light:
+Set `CARGO_TARGET_DIR` to a shared directory such as `artifacts/rust-ci/target` before building. The crates can then reuse the build cache. Conversion QA uses one Rust executable for all exports.
 
-- Add `-m:4` to `dotnet build` on a many-core machine. On a 10-core Mac this kept a full solution build near 1 GB instead of about 2 GB, and it was no slower. (`dotnet build` passes its own `-maxcpucount`, so this cannot live in Directory.Build.rsp.)
-- Run `dotnet build-server shutdown` when you are done. The C# compiler server stays resident between builds to make them faster; it used about 250 MB after one build here and about 900 MB after a long session.
-
-`tools/conversion-qa/run.py` builds the CLI once with these settings and then runs the built DLL for every export, instead of calling `dotnet run` for each one.
+    python3 tools/conversion-qa/run.py --all --require-ocr
 
 ## Run locally
 
-Desktop GUI:
+Run the desktop in a graphical session. On Linux, `xvfb-run` can provide a display for a headless smoke test.
 
-    dotnet run --project src/DocRedock.Gui
+    cargo run --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
 
-CLI, supported readable export example:
+This command exports the workbook as readable Markdown.
 
-    dotnet run --project src/DocRedock.Cli -- export input.xlsx --output input.md --ocr off
+    cargo run --locked --manifest-path src/DocRedock.App/Cargo.toml --features release-cli -- export input.xlsx --output input.md --ocr off
 
 The codebase also contains experimental CLI PDF, round-trip, restore, and render paths. Their presence does not make them supported in the current Public Beta; CLI access requires `DOCREDOCK_ENABLE_EXPERIMENTAL=1`. The desktop GUI accepts PDF input by default, while PDF OCR still needs configured providers. See the [release support table](docs/en/supported-features.md).
 
 ## Project areas
 
-- src/DocRedock.Core: document graph, deterministic serialization, diff, and reports
-- src/DocRedock.Markdown and src/DocRedock.RoundTrip: Markdown projections and source-preserving workspaces
-- src/DocRedock.Formats.OpenXml and src/DocRedock.Formats.Pdf: format adapters
-- src/DocRedock.Gui and src/DocRedock.Cli: user interfaces
+- `src/DocRedock.App` contains the format adapters, document graph, Markdown and round-trip workflows, CLI, and MCP server.
+- `src/DocRedock.Desktop` contains the native Rust GUI and review screens.
+- `src/DocRedock.Native` contains shared parsing, layout, and rendering primitives.
+- `src/DocRedock.Worker` contains the conversion worker.
 - schemas/: public data contracts
-- tests/DocRedock.Tests/ and tests/DocRedock.Gui.HeadlessTests/: security, behavior, conversion, and GUI startup regression tests
+- Rust tests live alongside each crate. Shared corpus fixtures remain in `tests/DocRedock.Tests/Fixtures`.
 - tools/: build, audit, publication, and verification utilities
 
 ## Documentation rules

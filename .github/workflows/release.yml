@@ -8,7 +8,6 @@ on:
       tag:
         description: Existing v-prefixed tag to publish
         required: true
-        default: v0.4.1
 
 permissions:
   contents: read
@@ -71,406 +70,43 @@ jobs:
           python3 tools/check-release-documents.py --root . --tag "$RELEASE_TAG"
           python3 -m unittest discover -s tools -p test_release_documents.py
           python3 -m unittest discover -s tools -p test_distribution_privacy.py
-      - name: Set up .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Install PDF test font and Japanese/English OCR dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fonts-ipafont-gothic tesseract-ocr tesseract-ocr-jpn tesseract-ocr-eng
-          tesseract --list-langs | grep -Fx jpn
-          tesseract --list-langs | grep -Fx eng
-      - name: Restore locked dependencies
-        run: dotnet restore DocRedock.sln --locked-mode
-      - name: Build
-        run: dotnet build DocRedock.sln --configuration Release --no-restore
-      - name: Test regular suite and GUI construction
-        run: |
-          dotnet test tests/DocRedock.Tests/DocRedock.Tests.csproj --configuration Release --no-build --no-restore
-          dotnet test tests/DocRedock.Gui.HeadlessTests/DocRedock.Gui.HeadlessTests.csproj --configuration Release --no-build --no-restore
-      - name: Record quality product commit
-        id: quality-source
+      - name: Verify Rust release versions
         shell: bash
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Run conversion QA
-        env:
-          PRODUCT_SOURCE_COMMIT: ${{ steps.quality-source.outputs.commit }}
-          RELEASE_WORKFLOW_COMMIT: ${{ github.workflow_sha }}
-        run: python3 tools/conversion-qa/run.py --all
-      - name: Verify quality-gate contracts
-        run: python3 -m unittest tools/test_v023_quality_score.py
-      - name: Verify corpus regression timeout and restore accounting
-        run: python3 -m unittest tools/test_corpus_regression.py
-      - name: Verify visual semantics fixtures and assertions
-        run: python3 -m unittest discover -s tools -p test_visual_semantics_assertions.py
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          for name in ("App", "Desktop"):
+              path = Path(f"src/DocRedock.{name}/Cargo.toml")
+              version = tomllib.loads(path.read_text(encoding="utf-8"))["package"]["version"]
+              if tag != f"v{version}":
+                  raise SystemExit(f"{path}: version {version} does not match {tag}")
+          PY
       - name: Verify redistributable regression fixtures
         run: |
           python3 -m unittest discover -s tools -p test_generate_v031_regression_fixtures.py
           python3 -m unittest discover -s tools -p test_generate_v032_regression_fixtures.py
           python3 -m unittest discover -s tools -p test_generate_v033_regression_fixtures.py
-      - name: Verify the AI package reader example against every manifest schema
-        run: python3 -m unittest discover -s tools -p 'test_ai_package_reader_*.py'
-      - name: Run source semantic suite
-        run: python3 tools/v023_semantic_quality.py --source-cli src/DocRedock.Cli/bin/Release/net10.0/DocRedock.Cli --output artifacts/SOURCE-PDF-SEMANTICS-EVIDENCE.json
-      - name: Upload source semantic evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: quality-source-semantic
-          path: artifacts/SOURCE-PDF-SEMANTICS-EVIDENCE.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload conversion QA evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: quality-conversion-qa
-          path: artifacts/conversion-qa/**
-          if-no-files-found: error
-          retention-days: 7
-      - name: Verify licenses and generate source dependency SBOM
-        run: dotnet run --project tools/LicenseAudit/LicenseAudit.csproj --configuration Release -- --root . --output artifacts/compliance
-      - name: Upload compliance input
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: quality-compliance
-          path: artifacts/compliance/*
-          if-no-files-found: error
-          retention-days: 7
+      - name: Verify Rust distribution and repository licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable run --locked --manifest-path tools/LicenseAudit/Cargo.toml -- \
+            --root . --cargo-distribution --output artifacts/compliance
 
   package:
-    name: Package and smoke-test ${{ matrix.rid }}
+    name: Verify and package the Rust distribution
     needs: [history-secrets, quality]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rid: win-x64, os: windows-2025, family: windows }
-          - { rid: win-arm64, os: windows-11-arm, family: windows }
-          - { rid: osx-x64, os: macos-15-intel, family: macos }
-          - { rid: osx-arm64, os: macos-15, family: macos }
-          - { rid: linux-x64, os: ubuntu-24.04, family: linux }
-          - { rid: linux-arm64, os: ubuntu-24.04-arm, family: linux }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - name: Check out tagged source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.history-secrets.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Record source commit
-        id: source
-        shell: bash
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Download compliance input
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: quality-compliance
-          path: artifacts/compliance
-      - name: Set up .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.x
-      - name: Publish self-contained GUI and CLI from locked dependencies
-        shell: bash
-        run: |
-          sh tools/publish-gui.sh "${{ matrix.rid }}"
-          sh tools/publish-cli.sh "${{ matrix.rid }}"
-
-      - name: Remove personal debug paths before signing
-        shell: bash
-        run: |
-          set -euo pipefail
-          python_command=python3
-          if [ "${{ matrix.family }}" = windows ]; then python_command=python; fi
-          "$python_command" tools/check-distribution-privacy.py --root "artifacts/cli/${{ matrix.rid }}" --redact
-          "$python_command" tools/check-distribution-privacy.py --root "artifacts/gui/${{ matrix.rid }}" --redact
-          if [ "${{ matrix.family }}" = macos ]; then
-            # Single-file hosts have ad-hoc signatures from dotnet publish.
-            # Refresh them after debug-path redaction, including unsigned betas.
-            for binary in "artifacts/cli/${{ matrix.rid }}/DocRedock.Cli" "artifacts/gui/${{ matrix.rid }}/DocRedock"; do
-              codesign --force --sign - "$binary"
-              codesign --verify --strict "$binary"
-            done
-          fi
-
-      - name: Optionally sign Windows executables
-        if: matrix.family == 'windows'
-        shell: pwsh
-        env:
-          WINDOWS_SIGNING_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
-          WINDOWS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
-        run: |
-          New-Item -ItemType Directory -Force -Path "artifacts/signing" | Out-Null
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_BASE64)) {
-            '{"platform":"windows","status":"unsigned","reason":"signing certificate not configured"}' | Set-Content -Encoding utf8 "artifacts/signing/SIGNING-STATUS.json"
-            Write-Warning "Windows signing credentials are not configured; publishing an explicitly unsigned beta artifact."
-            exit 0
-          }
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD)) { throw "Certificate password is required when a certificate is configured." }
-          $pfx = Join-Path $env:RUNNER_TEMP "docredock-signing.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERTIFICATE_BASE64))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if ($null -eq $signtool) { throw "signtool.exe was not found." }
-          foreach ($file in @("artifacts/gui/${{ matrix.rid }}/DocRedock.exe", "artifacts/cli/${{ matrix.rid }}/DocRedock.Cli.exe")) {
-            & $signtool.FullName sign /fd SHA256 /td SHA256 /tr "http://timestamp.digicert.com" /f $pfx /p $env:WINDOWS_SIGNING_CERTIFICATE_PASSWORD $file
-            if ($LASTEXITCODE -ne 0) { throw "Signing failed: $file" }
-            & $signtool.FullName verify /pa $file
-            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed: $file" }
-          }
-          '{"platform":"windows","status":"signed","verification":"signtool /pa"}' | Set-Content -Encoding utf8 "artifacts/signing/SIGNING-STATUS.json"
-
-      - name: Package Windows application
-        if: matrix.family == 'windows'
-        shell: pwsh
-        env:
-          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          $name = "DocRedock-$env:RELEASE_TAG-${{ matrix.rid }}"
-          $staging = Join-Path "artifacts/package" $name
-          New-Item -ItemType Directory -Force -Path $staging, "release" | Out-Null
-          Copy-Item "artifacts/gui/${{ matrix.rid }}/DocRedock.exe" "$staging/DocRedock.exe"
-          Copy-Item "artifacts/cli/${{ matrix.rid }}/DocRedock.Cli.exe" "$staging/DocRedock.Cli.exe"
-          Copy-Item "artifacts/cli/${{ matrix.rid }}/windows-ocr.ps1" "$staging/windows-ocr.ps1"
-          Copy-Item "artifacts/cli/${{ matrix.rid }}/docredock.cmd" "$staging/docredock.cmd"
-          Copy-Item "assets/brand/docredock/app-icons/png/DocRedock-appicon-256x256.png" "$staging/DocRedock-icon.png"
-          Copy-Item "LICENSE", "THIRD-PARTY-NOTICES.txt", "SECURITY.md" $staging
-          New-Item -ItemType Directory -Force -Path "$staging/Drawing" | Out-Null
-          Copy-Item "src/DocRedock.Formats.OpenXml/Drawing/LICENSE.preset-shapes.txt", "src/DocRedock.Formats.OpenXml/Drawing/NOTICE.preset-shapes.txt" "$staging/Drawing/"
-          Copy-Item "release-docs/PACKAGE_QUICKSTART.md" "$staging/QUICKSTART.ja.md"
-          Copy-Item "release-docs/PACKAGE_QUICKSTART.en.md" "$staging/QUICKSTART.en.md"
-          New-Item -ItemType Directory -Force -Path "$staging/docs", "$staging/release-docs" | Out-Null
-          Copy-Item -Recurse "docs/ja", "docs/en" "$staging/docs/"
-          Copy-Item "docs/FORMAT_CAPABILITY_MATRIX.md" "$staging/docs/FORMAT_CAPABILITY_MATRIX.md"
-          New-Item -ItemType Directory -Force -Path "$staging/docs/reference" | Out-Null
-          Copy-Item "docs/reference/ai-package.md", "docs/reference/revision-defaults.md" "$staging/docs/reference/"
-          New-Item -ItemType Directory -Force -Path "$staging/docs/examples" | Out-Null
-          Copy-Item "docs/examples/ai_package_reader.py" "$staging/docs/examples/ai_package_reader.py"
-          Copy-Item "release-docs/RELEASE_NOTES_$($env:RELEASE_TAG).md", "release-docs/RELEASE_NOTES_$($env:RELEASE_TAG).en.md" "$staging/release-docs/"
-          Copy-Item "artifacts/signing/SIGNING-STATUS.json" $staging
-          New-Item -ItemType Directory -Force -Path "$staging/build-metadata/gui-runtime-locks", "$staging/build-metadata/cli-runtime-locks" | Out-Null
-          Copy-Item "artifacts/gui/${{ matrix.rid }}/runtime-locks/*" "$staging/build-metadata/gui-runtime-locks/"
-          Copy-Item "artifacts/cli/${{ matrix.rid }}/runtime-locks/*" "$staging/build-metadata/cli-runtime-locks/"
-          python tools/generate-release-metadata.py --root $staging --rid "${{ matrix.rid }}" --commit $env:SOURCE_COMMIT --source-sbom "artifacts/compliance/sbom.cdx.json"
-          Compress-Archive -Path "$staging/*" -DestinationPath "release/$name.zip" -CompressionLevel Optimal
-
-      - name: Assemble macOS application bundle
-        if: matrix.family == 'macos'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          staging="artifacts/package/$name"
-          app="$staging/DocRedock.app"
-          iconset="artifacts/package/DocRedock.iconset"
-          version="${RELEASE_TAG#v}"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset" release artifacts/signing
-          cp "artifacts/gui/${{ matrix.rid }}/DocRedock" "$app/Contents/MacOS/DocRedock"
-          chmod 755 "$app/Contents/MacOS/DocRedock"
-          for row in "16 icon_16x16" "32 icon_16x16@2x" "32 icon_32x32" "64 icon_32x32@2x" "128 icon_128x128" "256 icon_128x128@2x" "256 icon_256x256" "512 icon_256x256@2x" "512 icon_512x512" "1024 icon_512x512@2x"; do
-            set -- $row
-            sips -z "$1" "$1" "assets/brand/docredock/app-icons/png/DocRedock-appicon-1024x1024.png" --out "$iconset/$2.png" >/dev/null
-          done
-          iconutil -c icns "$iconset" -o "$app/Contents/Resources/DocRedock.icns"
-          cat > "$app/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>CFBundleDisplayName</key><string>DocRedock</string>
-            <key>CFBundleExecutable</key><string>DocRedock</string>
-            <key>CFBundleIconFile</key><string>DocRedock</string>
-            <key>CFBundleIdentifier</key><string>app.docredock.desktop</string>
-            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>DocRedock</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>$version</string>
-            <key>CFBundleVersion</key><string>${{ github.run_number }}</string>
-            <key>LSMinimumSystemVersion</key><string>12.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict></plist>
-          PLIST
-          cp "artifacts/cli/${{ matrix.rid }}/DocRedock.Cli" "$staging/DocRedock.Cli"
-          cp "artifacts/cli/${{ matrix.rid }}/vision-ocr.swift" "$staging/vision-ocr.swift"
-          cp "artifacts/gui/${{ matrix.rid }}/vision-ocr.swift" "$app/Contents/MacOS/vision-ocr.swift"
-          cp "artifacts/cli/${{ matrix.rid }}/docredock" "$staging/docredock"
-          chmod 755 "$staging/DocRedock.Cli" "$staging/docredock"
-          cp LICENSE THIRD-PARTY-NOTICES.txt SECURITY.md "$staging/"
-          mkdir -p "$staging/Drawing"
-          cp src/DocRedock.Formats.OpenXml/Drawing/LICENSE.preset-shapes.txt src/DocRedock.Formats.OpenXml/Drawing/NOTICE.preset-shapes.txt "$staging/Drawing/"
-          cp release-docs/PACKAGE_QUICKSTART.md "$staging/QUICKSTART.ja.md"
-          cp release-docs/PACKAGE_QUICKSTART.en.md "$staging/QUICKSTART.en.md"
-          mkdir -p "$staging/docs" "$staging/release-docs"
-          cp -R docs/ja docs/en "$staging/docs/"
-          cp docs/FORMAT_CAPABILITY_MATRIX.md "$staging/docs/"
-          mkdir -p "$staging/docs/reference"
-          cp docs/reference/ai-package.md docs/reference/revision-defaults.md "$staging/docs/reference/"
-          mkdir -p "$staging/docs/examples"
-          cp docs/examples/ai_package_reader.py "$staging/docs/examples/"
-          cp "release-docs/RELEASE_NOTES_${RELEASE_TAG}.md" "release-docs/RELEASE_NOTES_${RELEASE_TAG}.en.md" "$staging/release-docs/"
-          mkdir -p "$staging/build-metadata/gui-runtime-locks" "$staging/build-metadata/cli-runtime-locks"
-          cp artifacts/gui/${{ matrix.rid }}/runtime-locks/* "$staging/build-metadata/gui-runtime-locks/"
-          cp artifacts/cli/${{ matrix.rid }}/runtime-locks/* "$staging/build-metadata/cli-runtime-locks/"
-
-      - name: Optionally sign and notarize macOS application
-        if: matrix.family == 'macos'
-        shell: bash
-        env:
-          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: |
-          set -euo pipefail
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          staging="artifacts/package/$name"
-          app="$staging/DocRedock.app"
-          if [ -z "$APPLE_DEVELOPER_ID_P12_BASE64" ]; then
-            printf '%s\n' '{"platform":"macos","status":"unsigned-and-not-notarized","reason":"Apple signing credentials not configured"}' > artifacts/signing/SIGNING-STATUS.json
-            echo "::warning::Apple signing credentials are not configured; publishing an explicitly unsigned beta artifact."
-            exit 0
-          fi
-          for variable in APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
-            if [ -z "${!variable}" ]; then echo "::error::$variable is required when an Apple certificate is configured."; exit 1; fi
-          done
-          p12="$RUNNER_TEMP/docredock-signing.p12"
-          keychain="$RUNNER_TEMP/docredock-signing.keychain-db"
-          keychain_password=$(uuidgen)
-          P12_PATH="$p12" python3 -c 'import base64, os, pathlib; pathlib.Path(os.environ["P12_PATH"]).write_bytes(base64.b64decode(os.environ["APPLE_DEVELOPER_ID_P12_BASE64"]))'
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$p12" -k "$keychain" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$staging/DocRedock.Cli"
-          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          notary_zip="$RUNNER_TEMP/DocRedock-notary.zip"
-          ditto -c -k --keepParent "$app" "$notary_zip"
-          xcrun notarytool submit "$notary_zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
-          xcrun stapler staple "$app"
-          xcrun stapler validate "$app"
-          printf '%s\n' '{"platform":"macos","status":"signed-and-notarized","verification":"codesign + notarytool + stapler"}' > artifacts/signing/SIGNING-STATUS.json
-
-      - name: Package macOS application
-        if: matrix.family == 'macos'
-        shell: bash
-        env:
-          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          staging="artifacts/package/$name"
-          cp artifacts/signing/SIGNING-STATUS.json "$staging/"
-          python3 tools/generate-release-metadata.py --root "$staging" --rid "${{ matrix.rid }}" --commit "$SOURCE_COMMIT" --source-sbom artifacts/compliance/sbom.cdx.json
-          ditto -c -k --sequesterRsrc --keepParent "$staging" "release/$name.zip"
-
-      - name: Package Linux application
-        if: matrix.family == 'linux'
-        shell: bash
-        env:
-          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: |
-          set -euo pipefail
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          staging="artifacts/package/$name"
-          mkdir -p "$staging" "$staging/share/applications" "$staging/share/icons/hicolor/256x256/apps" release
-          install -m 755 "artifacts/gui/${{ matrix.rid }}/DocRedock" "$staging/DocRedock"
-          install -m 755 "artifacts/cli/${{ matrix.rid }}/DocRedock.Cli" "$staging/DocRedock.Cli"
-          install -m 755 "artifacts/cli/${{ matrix.rid }}/docredock" "$staging/docredock"
-          ln -s DocRedock "$staging/docredock-gui"
-          install -m 755 tools/linux-install.sh "$staging/install.sh"
-          install -m 755 tools/linux-uninstall.sh "$staging/uninstall.sh"
-          install -m 644 "assets/brand/docredock/app-icons/png/DocRedock-appicon-256x256.png" "$staging/share/icons/hicolor/256x256/apps/docredock.png"
-          cat > "$staging/share/applications/docredock.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=DocRedock
-          Comment=Local-first Office to Markdown utility
-          TryExec=docredock-gui
-          Exec=docredock-gui %F
-          Icon=docredock
-          X-DocRedock-Managed=true
-          Terminal=false
-          Categories=Office;Utility;
-          MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/pdf;
-          DESKTOP
-          cp LICENSE THIRD-PARTY-NOTICES.txt SECURITY.md "$staging/"
-          mkdir -p "$staging/Drawing"
-          cp src/DocRedock.Formats.OpenXml/Drawing/LICENSE.preset-shapes.txt src/DocRedock.Formats.OpenXml/Drawing/NOTICE.preset-shapes.txt "$staging/Drawing/"
-          cp release-docs/PACKAGE_QUICKSTART.md "$staging/QUICKSTART.ja.md"
-          cp release-docs/PACKAGE_QUICKSTART.en.md "$staging/QUICKSTART.en.md"
-          mkdir -p "$staging/docs" "$staging/release-docs"
-          cp -R docs/ja docs/en "$staging/docs/"
-          cp docs/FORMAT_CAPABILITY_MATRIX.md "$staging/docs/"
-          mkdir -p "$staging/docs/reference"
-          cp docs/reference/ai-package.md docs/reference/revision-defaults.md "$staging/docs/reference/"
-          mkdir -p "$staging/docs/examples"
-          cp docs/examples/ai_package_reader.py "$staging/docs/examples/"
-          cp "release-docs/RELEASE_NOTES_${RELEASE_TAG}.md" "release-docs/RELEASE_NOTES_${RELEASE_TAG}.en.md" "$staging/release-docs/"
-          mkdir -p "$staging/build-metadata/gui-runtime-locks" "$staging/build-metadata/cli-runtime-locks"
-          cp artifacts/gui/${{ matrix.rid }}/runtime-locks/* "$staging/build-metadata/gui-runtime-locks/"
-          cp artifacts/cli/${{ matrix.rid }}/runtime-locks/* "$staging/build-metadata/cli-runtime-locks/"
-          printf '%s\n' '{"platform":"linux","status":"not-applicable","reason":"no platform code-signing gate"}' > "$staging/SIGNING-STATUS.json"
-          python3 tools/generate-release-metadata.py --root "$staging" --rid "${{ matrix.rid }}" --commit "$SOURCE_COMMIT" --source-sbom artifacts/compliance/sbom.cdx.json
-          tar -czf "release/$name.tar.gz" -C artifacts/package "$name"
-
-      - name: Extract and smoke-test Windows package
-        if: matrix.family == 'windows'
-        shell: pwsh
-        env:
-          PRODUCT_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          RELEASE_WORKFLOW_COMMIT: ${{ github.workflow_sha }}
-        run: |
-          $name = "DocRedock-$env:RELEASE_TAG-${{ matrix.rid }}"
-          Expand-Archive "release/$name.zip" "artifacts/smoke"
-          $root = "artifacts/smoke"
-          python tools/check-distribution-privacy.py --root "$root"
-          if ($LASTEXITCODE -ne 0) { throw "Distribution privacy check failed" }
-          python tools/release-smoke-test.py --cli "$root/DocRedock.Cli.exe" --gui "$root/DocRedock.exe" --gui-mode binary --expected-version "$($env:RELEASE_TAG.Substring(1))" --rid "${{ matrix.rid }}" --evidence-json "artifacts/visual-semantics-evidence-${{ matrix.rid }}.json"
-      - name: Extract and smoke-test macOS package
-        if: matrix.family == 'macos'
-        shell: bash
-        env:
-          PRODUCT_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          RELEASE_WORKFLOW_COMMIT: ${{ github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          mkdir -p artifacts/smoke
-          ditto -x -k "release/$name.zip" artifacts/smoke
-          root="artifacts/smoke/$name"
-          python3 tools/check-distribution-privacy.py --root "$root"
-          python3 tools/release-smoke-test.py --cli "$root/DocRedock.Cli" --gui "$root/DocRedock.app/Contents/MacOS/DocRedock" --gui-mode binary --expected-version "${RELEASE_TAG#v}" --rid "${{ matrix.rid }}" --evidence-json "artifacts/visual-semantics-evidence-${{ matrix.rid }}.json"
-      - name: Extract and smoke-test Linux package
-        if: matrix.family == 'linux'
-        shell: bash
-        env:
-          PRODUCT_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
-          RELEASE_WORKFLOW_COMMIT: ${{ github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y xvfb fonts-ipafont-gothic
-          name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
-          mkdir -p artifacts/smoke
-          tar -xzf "release/$name.tar.gz" -C artifacts/smoke
-          root="artifacts/smoke/$name"
-          python3 tools/check-distribution-privacy.py --root "$root"
-          python3 tools/release-smoke-test.py --cli "$root/DocRedock.Cli" --gui "$root/DocRedock" --gui-mode startup --expected-version "${RELEASE_TAG#v}" --rid "${{ matrix.rid }}" --evidence-json "artifacts/visual-semantics-evidence-${{ matrix.rid }}.json"
-      - name: Stage visual semantics evidence with package
-        shell: bash
-        run: cp "artifacts/visual-semantics-evidence-${{ matrix.rid }}.json" release/
-      - name: Upload packaged application
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: package-${{ matrix.rid }}
-          path: release/*
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/rust-distribution.yml
+    with:
+      source_ref: ${{ needs.history-secrets.outputs.commit }}
+      release_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      release_parity: true
+    secrets: inherit
 
   release:
     name: Publish immutable Public Beta
@@ -492,41 +128,14 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: package-*
+          pattern: rust-package-*
           path: release-files
           merge-multiple: true
-      - name: Download compliance input
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: quality-compliance
-          path: release-compliance
-      - name: Download conversion QA evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: quality-conversion-qa
-          path: release-conversion-qa
-      - name: Download source semantic evidence
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: quality-source-semantic
-          path: release-source-semantic
-      - name: Assemble and gate quality evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t smoke < <(find release-files -name 'visual-semantics-evidence-*.json' -type f | sort)
-          test "${#smoke[@]}" -eq 6
-          args=()
-          for file in "${smoke[@]}"; do args+=(--smoke-evidence "$file"); done
-          mkdir -p "$RUNNER_TEMP/quality-evidence"
-          python3 tools/v023_semantic_quality.py "${args[@]}" --source-evidence release-source-semantic/SOURCE-PDF-SEMANTICS-EVIDENCE.json --output "$RUNNER_TEMP/quality-evidence/pdf-semantics.json"
-          python3 tools/v023_quality_score.py --conversion-root release-conversion-qa "${args[@]}" --output "$RUNNER_TEMP/quality-evidence/quality.json"
-          mv "${smoke[@]}" "$RUNNER_TEMP/quality-evidence/"
       - name: Generate release SBOM, provenance, and checksums
         shell: bash
         run: |
           set -euo pipefail
-          python3 tools/generate-release-metadata.py --root release-files --rid multi-platform --commit "$(git rev-parse HEAD)" --source-sbom release-compliance/sbom.cdx.json --provenance-name RELEASE-PROVENANCE.json --checksums-name SHA256SUMS --sbom-name sbom.cdx.json
+          python3 tools/generate-release-metadata.py --root release-files --rid multi-platform --commit "$(git rev-parse HEAD)" --cargo-lock src/DocRedock.App/Cargo.lock --cargo-lock src/DocRedock.Desktop/Cargo.lock --provenance-name RELEASE-PROVENANCE.json --checksums-name SHA256SUMS --sbom-name sbom.cdx.json
       - name: Attest build provenance
         uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
         with:

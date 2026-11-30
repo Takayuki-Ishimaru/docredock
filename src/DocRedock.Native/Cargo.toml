@@ -1,0 +1,9 @@
+[package]
+name = "docredock-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "docredock_native"
+crate-type = ["cdylib"]

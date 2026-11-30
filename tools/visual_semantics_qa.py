@@ -12,6 +12,7 @@ import zipfile
 
 EVIDENCE_SCHEMA_VERSION = "1.2"
 FIXED_SEED = 20260830
+DETACHED_HEAD_GAP_PERCENT = 20
 FORMATS = ("docx", "pptx", "xlsx", "pdf")
 REQUIRED_PERTURBATIONS = frozenset({
     "endpoint-gap", "translation", "rotation", "flip-horizontal", "flip-vertical",
@@ -134,7 +135,7 @@ def generate_perturbation_corpus(formats: Sequence[str] = FORMATS, *,
         add("flip-horizontal", parameter=True)
         add("flip-vertical", parameter=True)
         add("arrowhead-removed", parameter=True)
-        add("arrowhead-separated", gap_percent_minor_axis=20, parameter=True)
+        add("arrowhead-separated", gap_percent_minor_axis=DETACHED_HEAD_GAP_PERCENT, parameter=True)
         for offset in (5, 20, 50):
             add("label-offset", gap_percent_minor_axis=offset, parameter=offset)
         add("grouped", parameter=True)
@@ -145,6 +146,11 @@ def generate_perturbation_corpus(formats: Sequence[str] = FORMATS, *,
         add("decorative-distractor", parameter=True)
         add("textless", parameter=True)
     return tuple(specs)
+
+
+def docx_touching_detached_control() -> PerturbationSpec:
+    operation = "touching-shaft-detached-head"
+    return PerturbationSpec(f"docx-{operation}", "docx", operation, "A")
 
 
 def validate_corpus(corpus: Sequence[PerturbationSpec]) -> None:
@@ -168,15 +174,12 @@ def mode_for_spec(spec: PerturbationSpec) -> str:
 def expected_relations(spec: PerturbationSpec) -> tuple[Relation, ...]:
     if spec.operation in {"textless", "competing-node", "intermediate-node"}:
         return ()
-    # A detached arrowhead may determine direction in PPTX or PDF. In this DOCX
-    # fixture the intact shaft touches both shapes, so keep the relation but
-    # do not infer direction from a separate triangle. The XLSX fixture has
-    # neither an attached connector nor a recognizable shaft.
-    if spec.operation == "arrowhead-separated" and spec.format == "docx":
-        return (("START", "END", "undirected", None),)
-    if spec.operation == "arrowhead-separated" and spec.format == "xlsx":
+    # The DOCX detached fixture has no stored connector bindings and has gaps at
+    # both ends of its shaft. The separate XLSX components lack a connector.
+    # PPTX and PDF retain a directed relation from their aligned detached heads.
+    if spec.operation == "arrowhead-separated" and spec.format in {"docx", "xlsx"}:
         return ()
-    geometric_undirected = spec.operation == "arrowhead-removed"
+    geometric_undirected = spec.operation in {"arrowhead-removed", "touching-shaft-detached-head"}
     direction = ("undirected" if geometric_undirected and not _has_native_links(spec)
                  and spec.format in {"docx", "pptx", "pdf"} else "directed")
     # Edge-label attachment is geometric for these generated fixtures: the separate text shape
@@ -287,7 +290,8 @@ def _docx_shape(shape_id: int, label: str, x: int, y: int, cx: int, cy: int,
 def _docx_connector(spec: PerturbationSpec, shape_id: int, start_id: int, end_id: int,
                     x1: int, y1: int, x2: int, y2: int) -> str:
     native = f'<a:stCxn id="{start_id}" idx="0"/><a:endCxn id="{end_id}" idx="0"/>' if _has_native_links(spec) else ""
-    arrow = "" if spec.operation in {"arrowhead-removed", "arrowhead-separated"} else '<a:tailEnd type="triangle"/>'
+    arrowless = {"arrowhead-removed", "arrowhead-separated", "touching-shaft-detached-head"}
+    arrow = "" if spec.operation in arrowless else '<a:tailEnd type="triangle"/>'
     flip_h = (spec.operation == "flip-horizontal") != (x2 < x1)
     flip_v = (spec.operation == "flip-vertical") != (y2 < y1)
     attributes = []
@@ -309,14 +313,22 @@ def _docx_connector(spec: PerturbationSpec, shape_id: int, start_id: int, end_id
 def _docx_parts(spec: PerturbationSpec) -> dict[str, bytes]:
     g = _docx_geometry(spec)
     local_spec = replace(spec, rotation_degrees=0) if spec.operation == "rotation" else spec
+    control = spec.operation == "touching-shaft-detached-head"
+    if control:
+        # The shaft touches the nodes at their upper sides. The original
+        # triangle stays below it at the detached fixture's exact coordinates.
+        g["y1"], g["y2"] = g["sy"], g["ey"]
     labels = ("", "") if spec.operation == "textless" else ("START", "END")
     shapes = [
         _docx_shape(2, labels[0], g["sx"], g["sy"], g["width"], g["height"], local_spec),
         _docx_shape(3, labels[1], g["ex"], g["ey"], g["width"], g["height"], local_spec),
         _docx_connector(local_spec, 4, 2, 3, g["x1"], g["y1"], g["x2"], g["y2"]),
     ]
-    if spec.operation == "arrowhead-separated":
-        shapes.append(_docx_shape(5, "", g["x2"]-100000, g["y2"]-100000, 200000, 200000, spec, "triangle"))
+    if spec.operation == "arrowhead-separated" or control:
+        head = (_docx_geometry(replace(spec, gap_percent_minor_axis=DETACHED_HEAD_GAP_PERCENT))
+                if control else g)
+        shapes.append(_docx_shape(5, "", head["x2"]-100000, head["y2"]-100000,
+                                  200000, 200000, spec, "triangle"))
     if spec.operation == "label-offset":
         shapes.append(_docx_shape(6, "YES", (g["x1"]+g["x2"])//2, g["y1"]+int(float(spec.parameter or 0)*10000), 500000, 250000, spec, text_box=True))
     if spec.operation == "competing-node":
@@ -488,7 +500,7 @@ def _xlsx_parts(spec: PerturbationSpec) -> dict[str, bytes]:
     }
 
 
-def _pdf_bytes(stream: bytes) -> bytes:
+def pdf_fixture_bytes(stream: bytes) -> bytes:
     objects = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
                b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
                b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
@@ -522,7 +534,10 @@ def _pdf_fixture(spec: PerturbationSpec) -> bytes:
     if spec.operation == "grouped":
         lines.append("/DiagramGroup BMC")
     if spec.operation != "textless":
-        lines += ["BT /F1 12 Tf 100 330 Td (START) Tj ET","BT /F1 12 Tf 500 330 Td (END) Tj ET"]
+        # The separated triangle extends into the right-hand box. Leave real ink
+        # clearance so the visibility gate can retain the target label.
+        end_label_x = 520 if spec.operation == "arrowhead-separated" else 500
+        lines += ["BT /F1 12 Tf 100 330 Td (START) Tj ET", f"BT /F1 12 Tf {end_label_x} 330 Td (END) Tj ET"]
     # Every labelled closed shape -- including a second diagram's boxes or a free-standing
     # label's own box -- is painted (and therefore label-claimed by PdfTextExtractor's
     # AddClosedNode, which runs synchronously in content-stream order) *before* any arrowhead
@@ -533,7 +548,7 @@ def _pdf_fixture(spec: PerturbationSpec) -> bytes:
     # (multiple-diagrams) or hijack a floating label into a bogus node (label-offset).
     lines += ["80 300 100 60 re S","500 300 100 60 re S"]
     if spec.operation == "multiple-diagrams":
-        lines += ["BT /F1 12 Tf 100 160 Td (SECOND) Tj ET","BT /F1 12 Tf 500 160 Td (THIRD) Tj ET",
+        lines += ["BT /F1 12 Tf 100 160 Td (SECOND) Tj ET","BT /F1 12 Tf 520 160 Td (THIRD) Tj ET",
                   "80 130 100 60 re S","500 130 100 60 re S"]
     if spec.operation == "label-offset":
         # Bare text (no enclosing rectangle). A closed rect + text here paints a real PDF node
@@ -559,7 +574,7 @@ def _pdf_fixture(spec: PerturbationSpec) -> bytes:
     if spec.operation == "grouped":
         lines.append("EMC")
     lines.append("Q")
-    return _pdf_bytes(("\n".join(lines)+"\n").encode("ascii"))
+    return pdf_fixture_bytes(("\n".join(lines)+"\n").encode("ascii"))
 
 
 def _write_zip(path: Path, parts: Mapping[str, bytes]) -> None:

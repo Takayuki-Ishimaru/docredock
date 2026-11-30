@@ -2,13 +2,13 @@
 
 [日本語](../ja/user-guide.md) | English
 
-This guide covers local conversion of DOCX, XLSX, PPTX, and PDF files to **Readable Markdown**, **Readable HTML**, or an **AI package** in the v0.4.1 Public Beta desktop app.
+This guide covers local conversion of DOCX, XLSX, PPTX, and PDF files to **Readable Markdown**, **Readable HTML**, or an **AI package** in the v0.5.0 Public Beta desktop app.
 
 [Quick guides by task](quick-tasks.md)
 
 ## 1. Get DocRedock
 
-Choose the archive for your operating system and CPU and verify the published SHA-256. Extract it to run the app without a separate .NET SDK. [Downloads and launch instructions](../../release-docs/RELEASE_NOTES_v0.4.1.en.md#downloads-and-upgrades)
+Choose the archive for your operating system and CPU and verify the published SHA-256. Extract the archive and launch DocRedock. The app runs without a separate .NET or Node.js installation. [Downloads and launch instructions](../../release-docs/RELEASE_NOTES_v0.5.0.en.md#downloads-and-upgrades)
 
 ## 2. Convert a file
 
@@ -92,7 +92,7 @@ HTML search and table tools operate locally, retain original values, and restore
 
 ## AI packages
 
-**AI packages** are available in v0.4.1. In the GUI, select **AI package** (「AI向けパッケージ」) and choose a folder or ZIP. Choose the content policy, OCR, and diagram settings as for Readable Markdown, then export. Review `review.md` and the converted content before handing the package to an AI tool. Conversion runs locally; exporting a package does not upload anything.
+To export an **AI package**, select **AI package** (「AI向けパッケージ」) and choose a folder or ZIP. Choose the content policy, OCR, and diagram settings as for Readable Markdown, then export. Review `review.md` and the converted content before handing the package to an AI tool. Conversion runs locally; exporting a package does not upload anything.
 
 ```sh
 docredock export input.docx --ai-package dir --content-policy visible --ocr off

@@ -10,7 +10,7 @@
 
 DocRedock converts Word, Excel, PowerPoint, and PDF files locally on Windows, macOS, and Linux. Use **Readable HTML** to share tables, images, and supported diagrams in one file. Use **Markdown or an AI package** to give an AI assistant the document content it needs.
 
-[日本語](README.ja.md) · [Download v0.4.1 Public Beta](https://github.com/Takayuki-Ishimaru/docredock/releases/tag/v0.4.1) · [User guide](docs/en/user-guide.md)
+[日本語](README.ja.md) · [Download v0.5.0 Public Beta](https://github.com/Takayuki-Ishimaru/docredock/releases/tag/v0.5.0) · [User guide](docs/en/user-guide.md)
 
 ## Flowchart comparison
 
@@ -26,7 +26,7 @@ DocRedock’s Markdown contains a Mermaid block with the arrows and their **Yes*
 
 ## Try it with the sample
 
-1. Download the archive for your operating system and CPU. Extract it and launch DocRedock. [Downloads and launch instructions](release-docs/RELEASE_NOTES_v0.4.1.en.md#downloads-and-upgrades)
+1. Download the archive for your operating system and CPU. Extract it and launch DocRedock. [Downloads and launch instructions](release-docs/RELEASE_NOTES_v0.5.0.en.md#downloads-and-upgrades)
 2. Download the [sample PowerPoint](assets/examples/flowchart/expense-approval.pptx) and drop it into the app. Choose **Readable HTML** (「閲覧用HTML」), then select **Export** (「書き出す」).
 3. Select **Open HTML** (「HTMLを開く」) and follow the **Yes** and **No** arrows in your browser.
 
@@ -39,9 +39,9 @@ docredock export expense-approval.pptx --format html --ocr off -o expense-approv
 docredock export expense-approval.pptx --format markdown --lang en --ocr off -o expense-approval.md
 ```
 
-## v0.4.1 Public Beta support
+## v0.5.0 Public Beta support
 
-v0.4.1 improves Office layouts in Readable HTML, adds Excel review folders and portable Markdown, and updates AI integrations to allow direct inspection of originals. For large documents, use an [AI package](docs/en/user-guide.md#ai-packages) to select the parts to share.
+v0.5.0 ships the Rust desktop app, CLI, and MCP server. It improves chart and diagram conversion for Office documents and the handling of visible text in PDFs. For large documents, use an [AI package](docs/en/user-guide.md#ai-packages) to select the parts to share.
 
 | Feature | Status |
 | --- | --- |
@@ -52,7 +52,7 @@ v0.4.1 improves Office layouts in Readable HTML, adds Excel review folders and p
 | Edited Markdown → Office restoration | Experimental. Requires explicit opt-in. |
 | New PDF / Office document generation | Experimental. Requires explicit opt-in. |
 
-See what each format supports and what changed in this version. [Supported features](docs/en/supported-features.md) · [v0.4.1 release notes](release-docs/RELEASE_NOTES_v0.4.1.en.md)
+See what each format supports and what changed in this version. [Supported features](docs/en/supported-features.md) · [v0.5.0 release notes](release-docs/RELEASE_NOTES_v0.5.0.en.md)
 
 ## Readable HTML
 
@@ -87,7 +87,7 @@ XLSX-only, CLI-only: `--sheets Sheet1,Sheet2` exports only the named worksheets.
 
 ## Important limitations
 
-- v0.4.1 is a Public Beta, not a production-stable release.
+- v0.5.0 is a Public Beta, not a production-stable release.
 - Readable Markdown is one-way output. Keep the original document as the authoritative source.
 - Always review Markdown, diagnostics, and assets before sharing. Do not treat a partial visual projection as complete.
 - Enable CLI PDF conversion with `--allow-pdf` or `DOCREDOCK_ENABLE_EXPERIMENTAL=1`. Round-trip/audit operations, restoration, and rendering/new-document generation still require `DOCREDOCK_ENABLE_EXPERIMENTAL=1`. Read-only `docredock inspect <file.pdf>` remains available without the flag.
@@ -100,9 +100,9 @@ XLSX-only, CLI-only: `--sheets Sheet1,Sheet2` exports only the named worksheets.
 
 - [Japanese user guide](docs/ja/user-guide.md)
 - [English user guide](docs/en/user-guide.md)
-- [v0.4.1 supported features](docs/en/supported-features.md)
+- [v0.5.0 supported features](docs/en/supported-features.md)
 - [Security and privacy](docs/en/security-and-privacy.md)
-- [v0.4.1 release notes](release-docs/RELEASE_NOTES_v0.4.1.en.md)
+- [v0.5.0 release notes](release-docs/RELEASE_NOTES_v0.5.0.en.md)
 - [Experimental features](docs/en/experimental-features.md)
 - [Contributing, build, and test](CONTRIBUTING.md)
 

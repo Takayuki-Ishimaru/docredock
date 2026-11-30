@@ -169,7 +169,7 @@ class CorpusDiscoveryTests(unittest.TestCase):
             (root / "sheet.XLSX").write_bytes(b"x")  # case-insensitive match
 
             found = corpus_regression.discover_corpus_files(root)
-            relative = sorted(str(path.relative_to(root)) for path in found)
+            relative = sorted(path.relative_to(root).as_posix() for path in found)
             self.assertEqual(["sheet.XLSX", "visible/report.docx"], relative)
 
 
@@ -180,23 +180,54 @@ class CliResolutionTests(unittest.TestCase):
             fake_cli.write_text("#!/bin/sh\necho fake\n", encoding="utf-8")
             fake_cli.chmod(0o755)
             prefix, kind = corpus_regression.resolve_cli(str(fake_cli))
-            self.assertEqual([str(fake_cli)], prefix)
+            self.assertEqual([str(fake_cli.resolve())], prefix)
             self.assertEqual("binary", kind)
 
     def test_unknown_nonexistent_path_raises(self):
         with self.assertRaises(corpus_regression.CliResolutionError):
             corpus_regression.resolve_cli("/definitely/not/a/real/path/DocRedock.Cli")
 
-    def test_dotnet_sentinel_builds_dotnet_run_command(self):
-        # Only meaningful when dotnet is actually resolvable in this environment;
-        # skip otherwise rather than asserting about the test machine's PATH.
-        import shutil
-        if shutil.which("dotnet") is None:
-            self.skipTest("dotnet is not on PATH in this environment")
-        prefix, kind = corpus_regression.resolve_cli("dotnet")
-        self.assertEqual("dotnet-run", kind)
-        self.assertIn("run", prefix)
-        self.assertIn("--project", prefix)
+    def test_default_resolves_a_single_rust_binary(self):
+        executable = Path("native DocRedock")
+        with mock.patch.object(corpus_regression, "resolve_rust_cli", return_value=executable) as resolve:
+            prefix, kind = corpus_regression.resolve_cli(None)
+        resolve.assert_called_once_with(None, repo_root=corpus_regression.REPO_ROOT)
+        self.assertEqual("rust-built-once", kind)
+        self.assertEqual([str(executable)], prefix)
+
+    def test_native_pdf_export_opts_in_and_records_json_warnings(self):
+        stdout = json.dumps({"schema": "docredock.export.v2", "results": [{
+            "diagnostics": [{"code": "RustOcrProjection", "severity": "warning"}]
+        }]})
+        with tempfile.TemporaryDirectory() as work:
+            with mock.patch.object(corpus_regression, "run_cli",
+                                   return_value={"stdout": stdout, "returncode": 0, "timed_out": False}) as run:
+                result = corpus_regression.export_file(
+                    ["native"], Path("document.pdf"), "readable", Path(work) / "out.md", "off", 10,
+                )
+        self.assertIn("--allow-pdf", run.call_args.args[0])
+        self.assertIn("--json", run.call_args.args[0])
+        self.assertEqual(["RustOcrProjection"], result["warning_codes"])
+
+    def test_ocr_on_preserves_native_readable_and_roundtrip_commands(self):
+        response = {"stdout": "", "returncode": 0, "timed_out": False}
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(
+            corpus_regression, "run_cli", return_value=response,
+        ) as run:
+            for name, profile, expected in [
+                ("source.docx", "readable", "auto"),
+                ("source.pdf", "readable", "on"),
+                ("source.docx", "roundtrip", "off"),
+                ("source.pdf", "roundtrip", "off"),
+            ]:
+                with self.subTest(name=name, profile=profile):
+                    result = corpus_regression.export_file(
+                        ["native"], Path(name), profile, Path(work) / "out.md", "on", 10,
+                    )
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--ocr") + 1], expected)
+                    self.assertEqual(result["ocr_mode"], expected)
+                    self.assertEqual("--allow-pdf" in command, name.endswith(".pdf"))
 
 
 class BaselineComparisonTests(unittest.TestCase):

@@ -1,0 +1,275 @@
+name: Rust distribution
+
+on:
+  push:
+    branches: [codex/rust-release-candidate]
+  workflow_dispatch:
+    inputs:
+      release_parity:
+        description: Run the full release gates against all six Rust packages
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Source revision. A full commit SHA is required for an official release.
+        type: string
+        default: ""
+      release_tag:
+        description: Tag for an official release. Must match the Cargo version.
+        type: string
+        default: ""
+      release_parity:
+        type: boolean
+        default: false
+    secrets:
+      WINDOWS_SIGNING_CERTIFICATE_BASE64:
+        required: false
+      WINDOWS_SIGNING_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_DEVELOPER_ID_P12_BASE64:
+        required: false
+      APPLE_DEVELOPER_ID_P12_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64, runner: windows-2025, host: x86_64-pc-windows-msvc }
+          - { rid: win-arm64, runner: windows-11-arm, host: aarch64-pc-windows-msvc }
+          - { rid: osx-x64, runner: macos-15-intel, host: x86_64-apple-darwin }
+          - { rid: osx-arm64, runner: macos-15, host: aarch64-apple-darwin }
+          - { rid: linux-x64, runner: ubuntu-24.04, host: x86_64-unknown-linux-gnu }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm, host: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/artifacts/rust-distribution/target
+      SOURCE_REF: ${{ inputs.source_ref }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_PARITY: ${{ github.event_name == 'push' || inputs.release_parity || inputs.release_tag != '' }}
+      RELEASE_WORKFLOW_COMMIT: ${{ github.workflow_sha }}
+    steps:
+      - name: Require a pinned source for an official release
+        if: inputs.release_tag != ''
+        shell: bash
+        run: |
+          if [[ ! "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::An official Rust release requires the full source commit SHA."
+            exit 2
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Verify package source and version
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_commit=$(git rev-parse HEAD)
+          python_command=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_command=python; fi
+          version=$("$python_command" -c 'import tomllib; print(tomllib.load(open("src/DocRedock.App/Cargo.toml", "rb"))["package"]["version"])')
+          if [ -n "$RELEASE_TAG" ]; then
+            if [ "$source_commit" != "$SOURCE_REF" ]; then
+              echo "::error::The checkout does not match the pinned release source."
+              exit 2
+            fi
+            if [ "$RELEASE_TAG" != "v$version" ]; then
+              echo "::error::Requested Rust release tag and Cargo version differ."
+              exit 2
+            fi
+            name="DocRedock-$RELEASE_TAG-${{ matrix.rid }}"
+          else
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              [[ "$source_commit" == "$GITHUB_SHA" ]]
+            fi
+            if [ -n "$SOURCE_REF" ] && [ "$SOURCE_REF" != "v$version" ]; then
+              echo "::error::Requested Rust release tag and Cargo version differ."
+              exit 2
+            fi
+            name="DocRedock-v$version-rust-${{ matrix.rid }}"
+          fi
+          printf 'commit=%s\nversion=%s\nname=%s\npath=%s\n' "$source_commit" "$version" "$name" "artifacts/rust-package/$name" >> "$GITHUB_OUTPUT"
+      - name: Install the native Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable-${{ matrix.host }} --profile minimal
+          rustup default stable-${{ matrix.host }}
+          [[ "$(rustc -vV | awk '/^host:/ {print $2}')" == '${{ matrix.host }}' ]]
+      - name: Install Linux desktop build libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libxcursor1 libxi6 xvfb fonts-ipafont-gothic
+      - name: Install the source QA OCR languages
+        if: matrix.rid == 'linux-x64' && env.RELEASE_PARITY == 'true'
+        run: sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn
+      - name: Verify the Rust application and desktop
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path src/DocRedock.App/Cargo.toml
+          cargo test --locked --manifest-path src/DocRedock.Desktop/Cargo.toml
+      - name: Verify package documentation staging
+        if: runner.os == 'Linux'
+        run: bash tools/test-publish-rust-docs.sh
+      - name: Stage the native Rust binaries
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.source.outputs.version }}
+          PACKAGE_PATH: ${{ steps.source.outputs.path }}
+        run: |
+          set -euo pipefail
+          python_command=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_command=python; fi
+          if [ "$RELEASE_PARITY" = true ]; then
+            "$python_command" tools/check-release-documents.py --root . --tag "v$PACKAGE_VERSION"
+          fi
+          sh tools/publish-rust.sh "$PACKAGE_PATH"
+          if [ "$RELEASE_PARITY" = true ]; then
+            "$python_command" tools/check-distribution-privacy.py --root "$PACKAGE_PATH" --redact
+          fi
+      - name: Finalize Windows code signatures
+        if: runner.os == 'Windows' && env.RELEASE_PARITY == 'true'
+        shell: pwsh
+        env:
+          PACKAGE_PATH: ${{ steps.source.outputs.path }}
+          WINDOWS_SIGNING_CERTIFICATE_BASE64: ${{ inputs.release_tag != '' && secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 || '' }}
+          WINDOWS_SIGNING_CERTIFICATE_PASSWORD: ${{ inputs.release_tag != '' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
+        run: ./tools/sign-rust-windows.ps1 -PackagePath $env:PACKAGE_PATH -Rid '${{ matrix.rid }}'
+      - name: Finalize macOS code signatures and notarization
+        if: runner.os == 'macOS' && env.RELEASE_PARITY == 'true'
+        shell: bash
+        env:
+          PACKAGE_PATH: ${{ steps.source.outputs.path }}
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ inputs.release_tag != '' && secrets.APPLE_DEVELOPER_ID_P12_BASE64 || '' }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ inputs.release_tag != '' && secrets.APPLE_DEVELOPER_ID_P12_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ inputs.release_tag != '' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ inputs.release_tag != '' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ inputs.release_tag != '' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.release_tag != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+        run: bash tools/sign-rust-macos.sh "$PACKAGE_PATH"
+      - name: Archive and verify the Rust distribution
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.source.outputs.version }}
+          PACKAGE_NAME: ${{ steps.source.outputs.name }}
+          PACKAGE_PATH: ${{ steps.source.outputs.path }}
+          PRODUCT_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python_command=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_command=python; fi
+          name="$PACKAGE_NAME"
+          staged="$PACKAGE_PATH"
+          "$python_command" tools/generate-release-metadata.py --root "$staged" --rid "${{ matrix.rid }}" --commit "$PRODUCT_SOURCE_COMMIT" \
+            --cargo-lock src/DocRedock.App/Cargo.lock --cargo-lock src/DocRedock.Desktop/Cargo.lock
+          mkdir -p artifacts/rust-release
+          mkdir -p artifacts/rust-extracted
+          case "$RUNNER_OS" in
+            Windows)
+              (cd artifacts/rust-package && "$python_command" -m zipfile -c "../rust-release/$name.zip" "$name")
+              "$python_command" -m zipfile -e "artifacts/rust-release/$name.zip" artifacts/rust-extracted
+              ;;
+            macOS)
+              ditto -c -k --sequesterRsrc --keepParent "$staged" "artifacts/rust-release/$name.zip"
+              ditto -x -k "artifacts/rust-release/$name.zip" artifacts/rust-extracted
+              ;;
+            Linux)
+              tar -czf "artifacts/rust-release/$name.tar.gz" -C artifacts/rust-package "$name"
+              tar -xzf "artifacts/rust-release/$name.tar.gz" -C artifacts/rust-extracted
+              ;;
+          esac
+          staged="artifacts/rust-extracted/$name"
+          if [ "$RELEASE_PARITY" = true ]; then
+            "$python_command" tools/check-distribution-privacy.py --root "$staged"
+          fi
+          cli="$staged/DocRedock.Cli"
+          gui_mode=binary
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cli="$cli.exe"
+            gui="$staged/DocRedock.exe"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            gui="$staged/DocRedock.app/Contents/MacOS/DocRedock"
+          else
+            gui="$staged/DocRedock"
+            gui_mode=startup
+          fi
+          smoke=(--runtime rust --cli "$cli" --gui "$gui" --gui-mode "$gui_mode" --expected-version "$PACKAGE_VERSION" --rid "${{ matrix.rid }}")
+          if [ "$RELEASE_PARITY" = true ]; then
+            evidence="$RUNNER_TEMP/package-smoke.json"
+            smoke+=(--release-parity --evidence-json "$evidence")
+          fi
+          if ! "$python_command" tools/release-smoke-test.py "${smoke[@]}" >"$RUNNER_TEMP/package-smoke.log" 2>&1; then
+            echo "::error::Package smoke verification failed."
+            exit 1
+          fi
+          if [ "$RELEASE_PARITY" = true ]; then
+            identity=(--expected-rid "${{ matrix.rid }}" --expected-version "$PACKAGE_VERSION" --expected-commit "$PRODUCT_SOURCE_COMMIT" --expected-runtime rust)
+            if ! "$python_command" tools/v023_quality_score.py "${identity[@]}" --smoke-only --smoke-evidence "$evidence" \
+              --output "$RUNNER_TEMP/package-quality.json" >"$RUNNER_TEMP/package-quality.log" 2>&1; then
+              echo "::error::Package quality verification failed."
+              exit 1
+            fi
+            if ! "$python_command" tools/v023_semantic_quality.py "${identity[@]}" --smoke-evidence "$evidence" \
+              --output "$RUNNER_TEMP/package-semantics.json" >"$RUNNER_TEMP/package-semantics.log" 2>&1; then
+              echo "::error::Package PDF semantic verification failed."
+              exit 1
+            fi
+          fi
+      - name: Verify source Rust conversion quality
+        if: matrix.rid == 'linux-x64' && env.RELEASE_PARITY == 'true'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.source.outputs.version }}
+          PRODUCT_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          cli="$CARGO_TARGET_DIR/release/docredock-rust"
+          test -x "$cli"
+          export DOCREDOCK_ENABLE_EXPERIMENTAL=1
+          for suite in test_v023_quality_score.py test_corpus_regression.py test_visual_semantics_assertions.py \
+            'test_ai_package_reader_*.py' test_conversion_qa_cli.py; do
+            python3 -m unittest discover -s tools -p "$suite"
+          done
+          if ! python3 tools/conversion-qa/run.py --all --cli "$cli" --require-ocr \
+            >"$RUNNER_TEMP/conversion-qa.log" 2>&1; then
+            echo "::error::Source conversion verification failed."
+            exit 1
+          fi
+          if ! python3 tools/v023_quality_score.py --conversion-only --conversion-root artifacts/conversion-qa \
+            --expected-version "$PACKAGE_VERSION" --output "$RUNNER_TEMP/conversion-quality.json" \
+            >"$RUNNER_TEMP/conversion-quality.log" 2>&1; then
+            echo "::error::Source conversion quality gate failed."
+            exit 1
+          fi
+          if ! python3 tools/v023_semantic_quality.py --source-cli "$cli" --expected-version "$PACKAGE_VERSION" \
+            --expected-commit "$PRODUCT_SOURCE_COMMIT" --expected-runtime rust \
+            --output "$RUNNER_TEMP/source-pdf-semantics.json" >"$RUNNER_TEMP/source-pdf-semantics.log" 2>&1; then
+            echo "::error::Source PDF semantic verification failed."
+            exit 1
+          fi
+      - name: Upload the Rust distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-package-${{ matrix.rid }}
+          path: |
+            artifacts/rust-release/*.zip
+            artifacts/rust-release/*.tar.gz
+          if-no-files-found: error

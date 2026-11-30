@@ -23,7 +23,7 @@ The policy is therefore:
 | README.md | Product overview, shortest installation path, and key limitations |
 | LICENSE | Project license: MIT |
 | THIRD-PARTY-NOTICES.txt | Notices for runtime/development dependencies and bundled assets |
-| DocRedock.sln, Directory.Build.props, global.json | Reproducible build entry point and SDK requirement |
+| Cargo.toml and Cargo.lock | Reproducible build entry point and SDK requirement |
 | src/DocRedock.* | Product source |
 | schemas/ | Public contracts for DRMD and reports |
 | docs/DRMD_MARKDOWN_SPEC.md | Round-trip editing format |
@@ -33,10 +33,10 @@ The policy is therefore:
 | release-docs/ | User guidance, publication policy, and release checklist in Japanese and English |
 | licenses/ | License allowlist and bundled-font license |
 | provenance/ | Technique and third-party code provenance |
-| packages.lock.json files | Dependency pinning and reproducible audits |
-| Test source under tests/DocRedock.Tests | Independent behavior, security, and regression verification |
+| Cargo.lock files | Dependency pinning and reproducible audits |
+| Rust crate tests and tests/DocRedock.Tests/Fixtures | Independent behavior, security, and regression verification |
 | tools/LicenseAudit | Reproducible license checking and SBOM generation |
-| tools/publish-cli.* and tools/publish-gui.* | Auditable official build process |
+| tools/publish-rust.sh | Auditable official build process |
 | .github/workflows/ci.yml | Quality gates for the public branch |
 
 ### Conditional

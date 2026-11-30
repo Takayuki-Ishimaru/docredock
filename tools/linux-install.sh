@@ -36,19 +36,22 @@ require_safe_destination() {
     { echo "Refusing symlinked install destination: $1" >&2; exit 2; }
 }
 
-install_managed_launcher() {
+require_managed_launcher() {
   launcher=$1
   target=$2
   if [ -L "$launcher" ]; then
     existing_target=$(readlink "$launcher")
     [ "$existing_target" = "$target" ] ||
       { echo "Refusing to replace unmanaged launcher: $launcher" >&2; exit 2; }
-    rm -f -- "$launcher"
   elif [ -e "$launcher" ]; then
     echo "Refusing to replace unmanaged launcher: $launcher" >&2
     exit 2
   fi
-  ln -s -- "$target" "$launcher"
+}
+
+install_managed_launcher() {
+  require_managed_launcher "$1" "$2"
+  if [ ! -L "$1" ]; then ln -s -- "$2" "$1"; fi
 }
 
 prefix=$(canonicalize_prefix "$prefix")
@@ -61,11 +64,51 @@ desktop="$applications_directory/docredock.desktop"
 icon="$icon_directory/docredock.png"
 managed_marker="$application_directory/.docredock-managed"
 managed_marker_value=DocRedock-managed-install-v1
-
+installed_runtime="$application_directory/.docredock-runtime"
+runtime_marker="$script_directory/.docredock-runtime"
+if [ ! -f "$runtime_marker" ] || [ -L "$runtime_marker" ] ||
+   ! printf 'rust\n' | cmp -s - "$runtime_marker"; then
+  echo "A DocRedock Rust package is required." >&2
+  exit 2
+fi
+for payload in DocRedock DocRedock.Cli uninstall.sh; do
+  source="$script_directory/$payload"
+  if [ ! -f "$source" ] || [ -L "$source" ]; then
+    echo "The package is missing an ordinary $payload file." >&2
+    exit 2
+  fi
+done
 # Validate every destination before the first mutation. Recheck directories after
 # creation to catch pre-existing symlink components.
-for destination in "$application_directory" "$binary_directory" "$applications_directory" "$icon_directory"   "$application_directory/DocRedock" "$application_directory/DocRedock.Cli" "$application_directory/uninstall.sh"   "$application_directory/docs" "$application_directory/release-docs" "$desktop" "$icon" "$managed_marker"; do
+for destination in "$application_directory" "$binary_directory" "$applications_directory" "$icon_directory" \
+  "$application_directory/DocRedock" "$application_directory/DocRedock.Cli" "$application_directory/libdocredock_native.so" \
+  "$application_directory/uninstall.sh" "$application_directory/docs" "$application_directory/release-docs" "$desktop" "$icon" "$managed_marker" "$installed_runtime"; do
   require_safe_destination "$destination"
+done
+for directory in "$application_directory" "$binary_directory" "$applications_directory" "$icon_directory" \
+  "$application_directory/docs" "$application_directory/release-docs"; do
+  if [ -e "$directory" ] && [ ! -d "$directory" ]; then
+    echo "Refusing a non-directory install destination: $directory" >&2
+    exit 2
+  fi
+done
+for destination in "$application_directory/DocRedock" "$application_directory/DocRedock.Cli" \
+  "$application_directory/libdocredock_native.so" "$application_directory/uninstall.sh" "$desktop" "$icon" "$managed_marker" "$installed_runtime"; do
+  if [ -e "$destination" ] && [ ! -f "$destination" ]; then
+    echo "Refusing a non-file install destination: $destination" >&2
+    exit 2
+  fi
+done
+documents='LICENSE THIRD-PARTY-NOTICES.txt RUST-STANDARD-LIBRARY-NOTICES.html RUST-DESKTOP-FONT-NOTICES.txt RUST-DESKTOP-TLS-NOTICES.txt RUST-RENDER-NOTICES.txt SECURITY.md QUICKSTART.ja.md QUICKSTART.en.md'
+for document in $documents; do
+  if [ -f "$script_directory/$document" ]; then
+    destination="$application_directory/$document"
+    require_safe_destination "$destination"
+    if [ -e "$destination" ] && [ ! -f "$destination" ]; then
+      echo "Refusing a non-file install destination: $destination" >&2
+      exit 2
+    fi
+  fi
 done
 if [ -e "$desktop" ] && ! grep -Fq 'X-DocRedock-Managed=true' "$desktop"; then
   echo "Refusing to replace unmanaged desktop entry: $desktop" >&2
@@ -82,6 +125,8 @@ if { [ -e "$icon" ] || [ -L "$icon" ]; } &&
   exit 2
 fi
 
+require_managed_launcher "$binary_directory/docredock" ../lib/docredock/DocRedock.Cli
+require_managed_launcher "$binary_directory/docredock-gui" ../lib/docredock/DocRedock
 mkdir -p "$application_directory" "$binary_directory" "$applications_directory" "$icon_directory"
 for destination in "$application_directory" "$binary_directory" "$applications_directory" "$icon_directory"; do
   require_safe_destination "$destination"
@@ -97,7 +142,7 @@ if [ -f "$script_directory/share/icons/hicolor/256x256/apps/docredock.png" ]; th
   require_safe_destination "$icon"
   install -m 644 "$script_directory/share/icons/hicolor/256x256/apps/docredock.png" "$icon"
 fi
-for document in LICENSE THIRD-PARTY-NOTICES.txt SECURITY.md QUICKSTART.ja.md QUICKSTART.en.md; do
+for document in $documents; do
   if [ -f "$script_directory/$document" ]; then
     require_safe_destination "$application_directory/$document"
     install -m 644 "$script_directory/$document" "$application_directory/$document"
@@ -124,5 +169,7 @@ Categories=Office;Utility;
 MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/pdf;
 X-DocRedock-Managed=true
 DESKTOP
+install -m 644 "$runtime_marker" "$installed_runtime"
+rm -f -- "$application_directory/libdocredock_native.so"
 printf 'DocRedock installed in %s\n' "$prefix"
 printf 'Add %s to PATH if it is not already available.\n' "$binary_directory"

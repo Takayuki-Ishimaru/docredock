@@ -626,7 +626,7 @@ class TestReviewFindings(PackageFixture):
         path = self.patch_manifest(self.build(), lambda m: m['locations'][0].update(label='\U0001f600'))
         self.assertEqual('\U0001f600', self.load(path)['locations'][0]['label'])
 
-    def test_nesting_is_limited_like_the_dotnet_reader(self):
+    def test_json_nesting_is_limited_to_64_levels(self):
         def nested(depth):
             value = 1
             for _ in range(depth):
@@ -651,9 +651,7 @@ class TestReviewFindings(PackageFixture):
 
 
 class TestPlainZipAndSpecialFiles(PackageFixture):
-    """A package ZIP is read only when it is plain, and a package folder holds only regular files: the
-    same rules, order and words as the .NET AiPackageManifestReader (tests/DocRedock.Tests/Api/
-    AiPackageReaderParityTests.cs runs both readers on the same packages)."""
+    """Validate the plain ZIP and regular file requirements for AI packages."""
 
     def patched(self, change):
         data = bytearray(self.zipped(self.build()).read_bytes())

@@ -1,6 +1,4 @@
-"""The shared reader cases (tests/DocRedock.Tests/Fixtures/AiPackage/reader-cases.json) against
-docs/examples/ai_package_reader.py. tests/DocRedock.Tests/Api/AiPackageReaderCaseTests.cs holds the
-.NET AiPackageManifestReader to the same file, so both readers accept and refuse alike."""
+"""Run the shared AI package reader cases against the Python example reader."""
 import contextlib
 import hashlib
 import importlib.util

@@ -6,12 +6,17 @@
 
 ## 最新版
 
+### v0.5.0 Public Beta
+
+- [v0.5.0 リリースノート](RELEASE_NOTES_v0.5.0.md)
+- デスクトップ・CLI・MCP を Rust 版に切り替え、Office の図や PDF の文字の変換を改善
+
+## 公開済みリリース
+
 ### v0.4.1 Public Beta
 
 - [v0.4.1 リリースノート](RELEASE_NOTES_v0.4.1.md)
 - OfficeのHTML表示、Excelのレビュー用出力、AI連携の原本確認を改善
-
-## 公開済みリリース
 
 ### v0.4.0 Public Beta
 

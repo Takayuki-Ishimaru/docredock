@@ -10,7 +10,7 @@
 
 DocRedockは、Word・Excel・PowerPoint・PDFをWindows・macOS・Linuxでローカル変換するツールです。表や画像、対応する図を**1つのHTMLファイルにまとめて共有**できます。AIで要約や分析をするときは、**MarkdownやAI向けパッケージ**で必要な内容を渡せます。
 
-[English](README.md) · [v0.4.1 Public Betaをダウンロード](https://github.com/Takayuki-Ishimaru/docredock/releases/tag/v0.4.1) · [利用ガイド](docs/ja/user-guide.md)
+[English](README.md) · [v0.5.0 Public Betaをダウンロード](https://github.com/Takayuki-Ishimaru/docredock/releases/tag/v0.5.0) · [利用ガイド](docs/ja/user-guide.md)
 
 ## フローチャートの比較
 
@@ -28,7 +28,7 @@ DocRedockは、矢印と **Yes**・**No** のラベルをMermaidで記述しま�
 
 ## サンプルで試す
 
-1. OSとCPUに合う配布ファイルをダウンロードします。展開し、DocRedockを起動します。[ダウンロードと起動の案内](release-docs/RELEASE_NOTES_v0.4.1.md#ダウンロードと更新)
+1. OSとCPUに合う配布ファイルをダウンロードします。展開し、DocRedockを起動します。[ダウンロードと起動の案内](release-docs/RELEASE_NOTES_v0.5.0.md#ダウンロードと更新)
 2. [サンプルのPowerPoint](assets/examples/flowchart/expense-approval.pptx)をダウンロードして、アプリにドロップします。**閲覧用HTML**を選んで**書き出す**を押します。
 3. **HTMLを開く**を押し、ブラウザーで **Yes** と **No** の矢印をたどります。
 
@@ -41,9 +41,9 @@ docredock export expense-approval.pptx --format html --ocr off -o expense-approv
 docredock export expense-approval.pptx --format markdown --lang en --ocr off -o expense-approval.md
 ```
 
-## v0.4.1 Public Betaの対応状況
+## v0.5.0 Public Betaの対応状況
 
-v0.4.1ではOffice文書の閲覧用HTML、Excelのレビュー用フォルダーとポータブルMarkdownを改善しました。AI連携では原本を直接確認できる案内へ変更しました。大きな文書には[AI向けパッケージ](docs/ja/user-guide.md#ai向けパッケージ)を利用できます。
+v0.5.0では、デスクトップアプリ、CLI、MCP サーバーが Rust 版になりました。Office 文書のグラフや図、PDF の表示中の文字の変換を改善しました。大きな文書には[AI向けパッケージ](docs/ja/user-guide.md#ai向けパッケージ)を利用できます。
 
 | 機能 | 扱い |
 | --- | --- |
@@ -54,7 +54,7 @@ v0.4.1ではOffice文書の閲覧用HTML、Excelのレビュー用フォルダ�
 | Markdown編集 → Officeへ復元 | 実験機能・明示的な有効化が必要 |
 | PDF／Officeの新規生成 | 実験機能・明示的な有効化が必要 |
 
-形式ごとに変換できる内容と、このバージョンの変更点を確認できます。[対応状況](docs/ja/supported-features.md) · [v0.4.1リリースノート](release-docs/RELEASE_NOTES_v0.4.1.md)
+形式ごとに変換できる内容と、このバージョンの変更点を確認できます。[対応状況](docs/ja/supported-features.md) · [v0.5.0リリースノート](release-docs/RELEASE_NOTES_v0.5.0.md)
 
 ## 閲覧用HTML
 
@@ -112,7 +112,7 @@ XLSX限定・CLI限定: `--sheets Sheet1,Sheet2`で指定したシートだけ�
 
 ## 主な制約
 
-- v0.4.1はPublic Betaであり、本番向けの安定版ではありません。
+- v0.5.0はPublic Betaであり、本番向けの安定版ではありません。
 - 閲覧用Markdownは一方向の出力です。元文書を正本として保持してください。
 - 共有前にMarkdown、診断、assetを必ず確認し、部分的な図の投影を完全なものとして扱わないでください。
 - CLIのPDF変換は`--allow-pdf`または`DOCREDOCK_ENABLE_EXPERIMENTAL=1`で有効にできます。往復／audit操作、復元、レンダリング／新規文書生成には引き続き`DOCREDOCK_ENABLE_EXPERIMENTAL=1`が必要です。読み取り専用の`docredock inspect <file.pdf>`は設定なしで利用できます。
@@ -124,9 +124,9 @@ XLSX限定・CLI限定: `--sheets Sheet1,Sheet2`で指定したシートだけ�
 ## ドキュメント
 
 - [利用ガイド](docs/ja/user-guide.md)
-- [v0.4.1の対応状況](docs/ja/supported-features.md)
+- [v0.5.0の対応状況](docs/ja/supported-features.md)
 - [セキュリティとプライバシー](docs/ja/security-and-privacy.md)
-- [v0.4.1リリースノート](release-docs/RELEASE_NOTES_v0.4.1.md)
+- [v0.5.0リリースノート](release-docs/RELEASE_NOTES_v0.5.0.md)
 - [実験機能](docs/ja/experimental-features.md)
 - [コントリビュート、ビルド、テスト](CONTRIBUTING.md)
 
